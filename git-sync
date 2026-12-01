@@ -819,6 +819,37 @@ EOF
   return 1
 }
 
+# ff_upstream REPO BRANCH: prints the full upstream ref of BRANCH; rc 1 if none/gone.
+# Shared by sync_ff and the hazards, so status and sync agree.
+ff_upstream() {
+  local u
+  u=$(git -C "$1" rev-parse -q --verify --symbolic-full-name "$2@{upstream}" 2>/dev/null)
+  [ -n "$u" ] || return 1
+  printf '%s\n' "$u"
+}
+
+# ff_wt_state REPO BRANCH WORKTREE FFCO: prints "kind<TAB>detail" and returns 0 if
+# the checked-out BRANCH may not be fast-forwarded in WORKTREE: checked-out (FFCO
+# not true) or in-progress (an operation marker). Shared by sync_ff and the hazards.
+ff_wt_state() {
+  local name
+  if [ "$4" != true ]; then
+    printf 'checked-out\tchecked out in %s\n' "$3"
+  elif name=$(ff_inprogress "$3"); then
+    printf 'in-progress\t%s in %s\n' "$name" "$3"
+  else
+    return 1
+  fi
+}
+
+# ff_wt_dirty WORKTREE: prints the count of changed tracked files, rc 0 if any.
+ff_wt_dirty() {
+  local n
+  n=$(git -C "$1" status --porcelain --untracked-files=no | wc -l | tr -d ' ')
+  [ "$n" != 0 ] || return 1
+  printf '%s\n' "$n"
+}
+
 # ---- hazards (live, read-only; used by status) ----
 # Every hazard_* function prints "key<TAB>detail" lines. A new kind is a new
 # hazard_<kind> function called from hazards_branch (per selected branch) or
@@ -831,22 +862,21 @@ hazard_missing() {
 }
 
 # hazard_worktree REPO BRANCH: checked-out / in-progress / dirty, by the same
-# checks sync_ff makes once the branch is behind. Needs no upstream.
+# predicates sync_ff uses once the branch is behind (ff_wt_state, ff_wt_dirty).
+# Needs no upstream.
 hazard_worktree() {
-  local repo=$1 b=$2 w name n
+  local repo=$1 b=$2 w st n tab
+  tab=$(printf '\t')
   if w=$(worktree_of "$repo" "$b"); then
-    if [ "$(cfg_get sync.ffCheckedOut "$repo")" != true ]; then
-      printf '%s:checked-out\tchecked out in %s\n' "$b" "$w"
-    elif name=$(ff_inprogress "$w"); then
-      printf '%s:in-progress\t%s in %s\n' "$b" "$name" "$w"
-    elif ff_being_rebased "$repo" "$b"; then
-      printf '%s:in-progress\tbranch is being rebased/bisected\n' "$b"
-    else
-      n=$(git -C "$w" status --porcelain --untracked-files=no | wc -l | tr -d ' ')
-      [ "$n" = 0 ] || printf '%s:dirty\t%s tracked files changed in %s\n' "$b" "$n" "$w"
+    if st=$(ff_wt_state "$repo" "$b" "$w" "$(cfg_get sync.ffCheckedOut "$repo")"); then
+      printf '%s:%s\t%s\n' "$b" "${st%%"$tab"*}" "${st#*"$tab"}"
+      return 0
     fi
-  elif ff_being_rebased "$repo" "$b"; then
+  fi
+  if ff_being_rebased "$repo" "$b"; then
     printf '%s:in-progress\tbranch is being rebased/bisected\n' "$b"
+  elif [ -n "${w-}" ] && n=$(ff_wt_dirty "$w"); then
+    printf '%s:dirty\t%s tracked files changed in %s\n' "$b" "$n" "$w"
   fi
   return 0
 }
@@ -854,12 +884,12 @@ hazard_worktree() {
 # hazard_upstream REPO BRANCH: rc 0 (and a line) if BRANCH has no usable upstream.
 hazard_upstream() {
   local repo=$1 b=$2 remote merge
+  ff_upstream "$repo" "$b" >/dev/null && return 1
   merge=$(git -C "$repo" config "branch.$b.merge" 2>/dev/null)
   if [ -z "$merge" ]; then
     printf '%s:no-upstream\tno upstream\n' "$b"
     return 0
   fi
-  git -C "$repo" rev-parse -q --verify "$b@{upstream}" >/dev/null 2>&1 && return 1
   remote=$(git -C "$repo" config "branch.$b.remote" 2>/dev/null)
   printf '%s:no-upstream\tupstream %s/%s gone\n' "$b" "$remote" "${merge#refs/heads/}"
 }
@@ -884,6 +914,10 @@ hazards_branch() {
 hazards_repo() {
   local repo=$1 branches b
   [ -d "$repo" ] && is_repo "$repo" || return 0
+  # Always called in a command substitution: never refresh the index (status
+  # would otherwise write it) nor take its lock.
+  GIT_OPTIONAL_LOCKS=0
+  export GIT_OPTIONAL_LOCKS
   [ "$(cfg_get sync.mode "$repo")" = fast-forward ] || return 0
   branches=$(ff_branch_list "$repo" ro)
   if [ -z "$branches" ]; then
@@ -913,14 +947,14 @@ EOF
 
 # sync_ff REPO: fast-forward configured/default branches (spec "Sync algorithm" step 2).
 sync_ff() {
-  local repo=$1 b u remote old new w err name n ffco branches ahead behind
+  local repo=$1 b u remote old new w err st n ffco branches ahead behind tab
+  tab=$(printf '\t')
   ffco=$(cfg_get sync.ffCheckedOut "$repo")
   branches=$(ff_branch_list "$repo")
   while IFS= read -r b; do
     [ -n "$b" ] || continue
     git -C "$repo" show-ref --verify -q "refs/heads/$b" || continue
-    u=$(git -C "$repo" rev-parse -q --verify --symbolic-full-name "$b@{upstream}" 2>/dev/null)
-    [ -n "$u" ] || continue
+    u=$(ff_upstream "$repo" "$b") || continue
     remote=$(git -C "$repo" config "branch.$b.remote" 2>/dev/null)
     case " $SYNC_FAILED_REMOTES " in *" $remote "*) continue ;; esac
     old=$(git -C "$repo" rev-parse "refs/heads/$b" 2>/dev/null) || continue
@@ -937,16 +971,15 @@ sync_ff() {
       continue
     fi
     if w=$(worktree_of "$repo" "$b"); then
-      if [ "$ffco" != true ]; then
-        add_note "$b: skipped (checked out)"
+      if st=$(ff_wt_state "$repo" "$b" "$w" "$ffco"); then
+        if [ "${st%%"$tab"*}" = checked-out ]; then
+          add_note "$b: skipped (checked out)"
+        else
+          add_blocker "$b:in-progress" "${st#*"$tab"}"
+        fi
         continue
       fi
-      if name=$(ff_inprogress "$w"); then
-        add_blocker "$b:in-progress" "$name in $w"
-        continue
-      fi
-      n=$(git -C "$w" status --porcelain --untracked-files=no | wc -l | tr -d ' ')
-      if [ "$n" != 0 ]; then
+      if n=$(ff_wt_dirty "$w"); then
         add_blocker "$b:dirty" "$n tracked files changed in $w"
         continue
       fi
@@ -2115,6 +2148,8 @@ status_render() {
       hz=$(hazards_repo "$repo")
       while IFS="$(printf '\t')" read -r k d; do
         [ -n "$k" ] || continue
+        # A tab in a detail (a path) would shift the awk record's fields.
+        d=$(printf %s "$d" | tr '\t' '\002')
         hkeys="$hkeys${hkeys:+, }$k"
         hdet="$hdet${hdet:+$sep}$k: $d"
       done <<HZEOF
@@ -2166,7 +2201,7 @@ function ago(s,   e, secs, n, unit) {
 }
 FILENAME == "-" {
   split($0, a, "\t")
-  n++; idx[n] = a[1]; ex[n] = a[2]; cmode[n] = a[3]; hk[n] = a[4]; hd[n] = a[5]
+  n++; idx[n] = a[1]; ex[n] = a[2]; cmode[n] = a[3]; hk[n] = a[4]; hd[n] = a[5]; gsub("\002", "\t", hd[n])
   rp[n] = substr($0, length(a[1]) + length(a[2]) + length(a[3]) + length(a[4]) + length(a[5]) + 6)
   next
 }

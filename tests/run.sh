@@ -1829,6 +1829,36 @@ test_hazards_checked_out_and_ahead_together() {
   hz_setup && git config git-sync.ffCheckedOut false && git commit -q --allow-empty -m l1 && out=$(gs status) &&
   assert_contains "$out" "    main:checked-out: checked out in $WORK" && assert_contains "$out" "    main:ahead: ahead 1"
 }
+test_hazards_status_does_not_touch_index() {
+  hz_setup && echo y > f.txt && git add f.txt && git commit -q -m t && touch -t 202001010000 f.txt &&
+  before=$(shasum .git/index) && gs status >/dev/null && gs status -a >/dev/null && gs status -av >/dev/null &&
+  assert_eq "$(shasum .git/index)" "$before"
+}
+test_hazards_all_worktree_path_with_tab() {
+  hz_setup && git config git-sync.branches develop && git config git-sync.ffCheckedOut false &&
+  tw="$T/lw$(printf '\t')x" && git worktree add -q "$tw" develop && tw=$(cd "$tw" && pwd -P) &&
+  out=$(gs status -av) && assert_contains "$out" "    develop:checked-out: checked out in $tw" &&
+  assert_eq "$(printf '%s\n' "$out" | grep -c "^$WORK\$")" 1 &&
+  out=$(gs status -a) && assert_contains "$out" "hazards: develop:checked-out" && assert_contains "$out" "$WORK"
+}
+test_hazards_none_for_excluded_and_pending_watch() {
+  make_repos && R="$T/ro ot" && mkdir "$R" && gs install -rw "$R" >/dev/null &&
+  git clone -q "$T/remote.git" "$R/pend" && git clone -q "$T/remote.git" "$R/exc" &&
+  for r in pend exc; do git -C "$R/$r" config git-sync.branches nope; done &&
+  gs install "$R/exc" >/dev/null && gs uninstall "$R/exc" >/dev/null &&
+  assert_not_contains "$(gs status "$R/pend")" "hazards" && assert_not_contains "$(gs status "$R/exc")" "hazards"
+}
+test_hazards_read_only_keeps_status_file() {
+  hz_setup && git config git-sync.branches "develop nope" && quiet "$GS" sync --all && sf=$(sf_of "$WORK") &&
+  c=$(cat "$sf") && m=$(stat -f %m "$sf") && sleep 1 &&
+  gs status >/dev/null && gs status -a >/dev/null && gs status -av >/dev/null &&
+  assert_eq "$(cat "$sf")" "$c" && assert_eq "$(stat -f %m "$sf")" "$m"
+}
+test_hazards_no_ahead_without_upstream() {
+  hz_setup "w: 1" && git config git-sync.branches develop && git checkout -q develop &&
+  git commit -q --allow-empty -m l1 && git branch -q --unset-upstream develop && out=$(gs status) &&
+  assert_contains "$out" "develop:no-upstream" && assert_not_contains "$out" "develop:ahead"
+}
 test_status_local_states_full_paths_with_spaces_and_colons() {
   make_repos && touch "$T/loaded" && R="$T/ro ot: a" && mkdir "$R" && gs install -rw "$R" >/dev/null &&
   git clone -q "$T/remote.git" "$R/pend: 1" && git clone -q "$T/remote.git" "$R/exc: 2" &&
