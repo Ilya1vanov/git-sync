@@ -238,13 +238,13 @@ in_repo_root() {
 # Prints the canonical main-worktree path of the repo containing PATH; rc 1 if none.
 resolve_repo() {
   (
-    cd "$1" 2>/dev/null || exit 1
+    cd -- "$1" 2>/dev/null || exit 1
     common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 1
     case "$common" in
       */.git) top=$(dirname "$common") ;;
       *) top=$common ;;
     esac
-    cd -P "$top" 2>/dev/null && pwd
+    cd -P -- "$top" 2>/dev/null && pwd
   )
 }
 
@@ -1403,8 +1403,8 @@ cmd_install() {
   local target=${1:-.} repo
   repo=$(resolve_repo "$target") || die "not a git repository: $target"
   if is_linked_worktree "$target"; then
-    warn "linked worktree; registered main worktree $repo instead"
-    log_msg WARN "install: $target is a linked worktree; registered $repo"
+    warn "linked worktree; installed main worktree $repo instead"
+    log_msg WARN "install: $target is a linked worktree; installed $repo"
   fi
   if repo_listed "$repo"; then
     install_unexclude "$repo"
@@ -1440,7 +1440,7 @@ install_root() {
     install_children "$root_dir"
     return
   fi
-  dir=$(cd -P "$root_dir" && pwd) || die "cannot read $root_dir"
+  dir=$(cd -P -- "$root_dir" && pwd) || die "cannot read $root_dir"
   # Also on an already-watched root, so a fresh clone is picked up right away.
   [ "$root" = 0 ] || install_children "$dir" 1 || rc=$?
   if root_watched "$dir"; then
@@ -1496,13 +1496,13 @@ EOF
 # not a directory), only its parent is resolved.
 canon_path() {
   local p parent
-  if p=$(cd -P "$1" 2>/dev/null && pwd); then
+  if p=$(cd -P -- "$1" 2>/dev/null && pwd); then
     printf '%s\n' "$p"
     return 0
   fi
   p=${1%/}
-  if parent=$(cd -P "$(dirname "$p")" 2>/dev/null && pwd); then
-    printf '%s/%s\n' "$parent" "$(basename "$p")"
+  if parent=$(cd -P -- "$(dirname -- "$p")" 2>/dev/null && pwd); then
+    printf '%s/%s\n' "$parent" "$(basename -- "$p")"
   else
     printf '%s\n' "$p"
   fi
@@ -1527,7 +1527,7 @@ install_children() {
       esac
     fi
     # Subshell: cmd_install calls die on failure; keep going with the rest.
-    if out=$(cmd_install "$child"); then
+    if out=$(cmd_install -- "$child"); then
       echo "$out"
       case "$out" in
         "Already installed:"*) already=$((already + 1)) ;;
@@ -1613,7 +1613,7 @@ uninstall_children() {
     [ -n "$repo" ] && [ "$(dirname "$repo")" = "$dir" ] || continue
     found=$((found + 1))
     # Subshell: cmd_uninstall calls die on failure; keep going with the rest.
-    if out=$(cmd_uninstall "$repo"); then
+    if out=$(cmd_uninstall -- "$repo"); then
       echo "$out"
       done_=$((done_ + 1))
     else

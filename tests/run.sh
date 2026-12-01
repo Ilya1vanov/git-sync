@@ -588,11 +588,12 @@ test_install_subdir_resolves_root() {
   gs install "$WORK/a/b" >/dev/null &&
   assert_eq "$(git config -f "$GIT_SYNC_HOME/config" --get-all sync.repo)" "$WORK"
 }
-test_install_linked_worktree_registers_main() {
+test_install_linked_worktree_installs_main() {
   make_repos && git -C "$WORK" worktree add -q "$T/wt" -b feature &&
   gs install "$T/wt" >/dev/null 2>"$T/err" &&
-  assert_contains "$(cat "$T/err")" "linked worktree" &&
+  assert_contains "$(cat "$T/err")" "linked worktree; installed main worktree $WORK instead" &&
   assert_eq "$(git config -f "$GIT_SYNC_HOME/config" --get-all sync.repo)" "$WORK" &&
+  assert_contains "$(cat "$GIT_SYNC_HOME/git-sync.log")" "is a linked worktree; installed $WORK" &&
   assert_contains "$(cat "$GIT_SYNC_HOME/git-sync.log")" "WARN"
 }
 test_install_not_a_repo() {
@@ -1943,6 +1944,15 @@ test_install_recursive_depth1() {
   assert_eq "$(gs list | wc -l | tr -d ' ')" 2 &&
   assert_not_contains "$(gs list)" "inner"
 }
+test_install_recursive_dash_dir_name() {
+  make_repos && mkdir -p "$T/w" && cd "$T/w" && mkdir -- "-d" &&
+  git clone -q -- "$T/remote.git" "-d/my repo" &&
+  out=$(gs install -r -- -d) &&
+  assert_contains "$out" "1 installed, 0 already installed, 0 failed" &&
+  assert_contains "$(gs list)" "$T/w/-d/my repo" &&
+  out=$(gs uninstall -r -- -d) &&
+  assert_not_contains "$(gs list)" "my repo"
+}
 test_install_recursive_skips_linked_worktree_dup() {
   make_repos && mkdir "$T/projects" &&
   git clone -q "$T/remote.git" "$T/projects/a" &&
@@ -2336,17 +2346,17 @@ test_hints_repos() {
   assert_eq "$(hints uninstall 2>&1 | cut -f1 | tr '\n' ' ')" "--root --watch " &&
   assert_eq "$(hints sync 2>&1 | cut -f1)" "--all" &&
   make_repos "sp ace" && gs install "$WORK" >/dev/null &&
-  assert_contains "$(hints uninstall)" "$(printf '%s\tregistered repo' "$WORK")" &&
+  assert_contains "$(hints uninstall)" "$(printf '%s\tlisted repo' "$WORK")" &&
   out=$(hints sync) &&
   assert_contains "$out" "$(printf -- '--all\tSync every listed repo')" &&
-  assert_contains "$out" "$(printf '%s\tregistered repo' "$WORK")" &&
+  assert_contains "$out" "$(printf '%s\tlisted repo' "$WORK")" &&
   assert_eq "$(hints sync --all)" "" &&
   assert_eq "$(hints uninstall "$WORK")" ""
 }
 test_hints_status_flags() {
-  assert_eq "$(hints status | cut -f1 | tr '\n' ' ')" "--all --verbose @dirs " &&
+  assert_eq "$(hints status | cut -f1 | tr '\n' ' ')" "--all @dirs " &&
   assert_eq "$(hints status -v | cut -f1 | tr '\n' ' ')" "--all @dirs " &&
-  assert_eq "$(hints status "$T" | cut -f1 | tr '\n' ' ')" "--verbose " &&
+  assert_eq "$(hints status "$T" | cut -f1 | tr '\n' ' ')" "" &&
   assert_eq "$(hints status --all | cut -f1 | tr '\n' ' ')" "--verbose --list-order " &&
   assert_eq "$(hints status --all -v | cut -f1)" "--list-order" &&
   assert_eq "$(hints status --all --list-order | cut -f1)" "--verbose" &&
@@ -2414,7 +2424,7 @@ test_bash_complete_paths() {
   assert_eq "$(bash_complete git-sync uninstall "$T/a")" "$T/a:b\\ c" &&
   assert_eq "$(bash_complete git-sync uninstall "$T/a:b\\ ")" "b\\ c" &&
   out=$(bash_complete git-sync sync "") &&
-  assert_contains "$out" "--all" && assert_contains "$out" "$T/a:b\\ c" && assert_contains "$out" "-- registered repo"
+  assert_contains "$out" "--all" && assert_contains "$out" "$T/a:b\\ c" && assert_contains "$out" "-- listed repo"
 }
 test_bash_complete_prefix_words() {
   make_repos && git clone -q "$T/remote.git" "$T/app" &&
@@ -2422,8 +2432,8 @@ test_bash_complete_prefix_words() {
   gs install "$T/app" >/dev/null && gs install "$T/app2" >/dev/null &&
   out=$(bash_complete git-sync uninstall "$T/ap") &&
   assert_eq "$(echo "$out" | wc -l | tr -d ' ')" 2 &&
-  assert_contains "$out" "$T/app   -- registered repo" &&
-  assert_contains "$out" "$T/app2  -- registered repo"
+  assert_contains "$out" "$T/app   -- listed repo" &&
+  assert_contains "$out" "$T/app2  -- listed repo"
 }
 test_zsh_completion_registers() {
   command -v zsh >/dev/null || { echo "    (skipped: no zsh)" >&2; return 0; }
@@ -2436,7 +2446,7 @@ test_zsh_complete_frontend() {
   command -v zsh >/dev/null || { echo "    (skipped: no zsh)" >&2; return 0; }
   make_repos "a:b c" && gs install "$WORK" >/dev/null &&
   assert_contains "$(zsh_complete git-sync st)" "describe status:Show sync status of this repo, or all with --all" &&
-  assert_eq "$(zsh_complete git-sync uninstall "")" "$(printf '%s\n%s\n%s' "describe --root:Uninstall every listed repo directly inside <dir>" "describe --watch:Stop watching <dir>, keeping its repos" "describe $T/a\\:b c:registered repo")" &&
+  assert_eq "$(zsh_complete git-sync uninstall "")" "$(printf '%s\n%s\n%s' "describe --root:Uninstall every listed repo directly inside <dir>" "describe --watch:Stop watching <dir>, keeping its repos" "describe $T/a\\:b c:listed repo")" &&
   out=$(zsh_complete git-sync install "") &&
   assert_contains "$out" "describe --root:Install every repo directly inside <dir> now" &&
   assert_contains "$out" "files -/" &&

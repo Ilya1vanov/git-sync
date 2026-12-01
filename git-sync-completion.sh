@@ -7,11 +7,11 @@
 # __git_sync_hint WORD DESC: prints one candidate line.
 __git_sync_hint() { printf '%s\t%s\n' "$1" "$2"; }
 
-# __git_sync_repos: one candidate per registered repo; silent if there is no config yet.
+# __git_sync_repos: one candidate per listed repo; silent if there is no config yet.
 __git_sync_repos() {
   local r
   git config -f "${GIT_SYNC_HOME:-$HOME/.git-sync}/config" --get-all sync.repo 2>/dev/null |
-    while IFS= read -r r; do __git_sync_hint "$r" "registered repo"; done
+    while IFS= read -r r; do __git_sync_hint "$r" "listed repo"; done
 }
 
 # __git_sync_roots: one candidate per watched root; silent if there is no config yet.
@@ -180,8 +180,8 @@ __git_sync_hints() {
       done
       case " $flags " in *" --all "*) st_all=1 ;; esac
       if [ "$st_all" -eq 0 ] && [ "$st_path" -eq 0 ]; then __git_sync_hint --all "Status of every listed repo"; fi
-      case " $flags " in *" --verbose "*) ;; *) __git_sync_hint --verbose "Full per-repo detail" ;; esac
       if [ "$st_all" -eq 1 ]; then
+        case " $flags " in *" --verbose "*) ;; *) __git_sync_hint --verbose "Full per-repo detail" ;; esac
         case " $flags " in *" --list-order "*) ;; *) __git_sync_hint --list-order "Keep sync-list order" ;; esac
       elif [ "$st_path" -eq 0 ]; then
         echo @dirs
