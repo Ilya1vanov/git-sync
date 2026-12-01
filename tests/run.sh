@@ -1558,6 +1558,64 @@ test_period_change_without_agent_does_not_start() {
   gs config --global sync.period 1h &&
   assert_no_file "$GIT_SYNC_AGENTS_DIR/com.git-sync.agent.plist"
 }
+test_linux_start_writes_units_and_enables_timer() {
+  export GIT_SYNC_OS=Linux
+  mkdir -p "$T/p q" && ln -s "$GS" "$T/p q/git-sync" &&
+  out=$(PATH="$T/a b:$PATH" "$T/p q/git-sync" start) && assert_contains "$out" "Started (every 20m)" &&
+  s="$GIT_SYNC_AGENTS_DIR/git-sync.service" && t="$GIT_SYNC_AGENTS_DIR/git-sync.timer" &&
+  assert_file "$s" && assert_file "$t" &&
+  assert_contains "$(cat "$s")" "Type=oneshot" &&
+  assert_contains "$(cat "$s")" "ExecStart=\"$(cd -P "$T/p q" && pwd)/git-sync\" sync --all --job" &&
+  assert_contains "$(cat "$s")" "Environment=\"PATH=$T/a b:" &&
+  assert_contains "$(cat "$s")" "Environment=\"GIT_SYNC_HOME=$GIT_SYNC_HOME\"" &&
+  assert_contains "$(cat "$s")" "StandardOutput=append:$GIT_SYNC_HOME/agent.log" &&
+  assert_contains "$(cat "$s")" "StandardError=append:$GIT_SYNC_HOME/agent.log" &&
+  assert_contains "$(cat "$t")" "OnUnitActiveSec=1200s" &&
+  assert_contains "$(cat "$t")" "OnActiveSec=0" &&
+  assert_contains "$(cat "$t")" "AccuracySec=1s" &&
+  assert_contains "$(cat "$t")" "WantedBy=timers.target" &&
+  assert_contains "$(cat "$T/systemctl.calls")" "--user daemon-reload" &&
+  assert_contains "$(cat "$T/systemctl.calls")" "--user enable git-sync.timer" &&
+  assert_contains "$(cat "$T/systemctl.calls")" "--user restart git-sync.timer" &&
+  [ ! -e "$T/launchctl.calls" ] && [ ! -s "$GIT_SYNC_HOME/agent.log" ]
+}
+test_linux_stop_removes_units_and_status_follows() {
+  export GIT_SYNC_OS=Linux
+  assert_contains "$(gs status --all)" "Agent:         not loaded" &&
+  gs start >/dev/null && assert_contains "$(gs status --all)" "Agent:         loaded" &&
+  gs stop >/dev/null &&
+  assert_no_file "$GIT_SYNC_AGENTS_DIR/git-sync.service" &&
+  assert_no_file "$GIT_SYNC_AGENTS_DIR/git-sync.timer" &&
+  assert_contains "$(cat "$T/systemctl.calls")" "--user disable --now git-sync.timer" &&
+  assert_contains "$(gs status --all)" "Agent:         not loaded"
+}
+test_linux_period_change_reloads_agent() {
+  export GIT_SYNC_OS=Linux
+  gs start >/dev/null && gs config --global sync.period 2h &&
+  assert_contains "$(cat "$GIT_SYNC_AGENTS_DIR/git-sync.timer")" "OnUnitActiveSec=7200s" &&
+  assert_eq "$(grep -c 'restart git-sync.timer' "$T/systemctl.calls")" 2
+}
+test_linux_period_change_without_agent_does_not_start() {
+  export GIT_SYNC_OS=Linux
+  gs config --global sync.period 2h &&
+  assert_no_file "$GIT_SYNC_AGENTS_DIR/git-sync.timer" &&
+  assert_not_contains "$(cat "$T/systemctl.calls" 2>/dev/null)" "restart"
+}
+test_linux_start_without_user_manager_dies() {
+  export GIT_SYNC_OS=Linux
+  touch "$T/nosystemd" && make_repos && gs install "$WORK" >/dev/null &&
+  if err=$(gs start 2>&1); then fail "start succeeded without a user manager"; return 1; fi
+  assert_contains "$err" "systemd user session not available" &&
+  assert_no_file "$GIT_SYNC_AGENTS_DIR/git-sync.timer" &&
+  gs sync "$WORK" >/dev/null
+}
+test_unknown_os_start_and_stop_die() {
+  export GIT_SYNC_OS=FreeBSD
+  if err=$(gs start 2>&1); then fail "start succeeded"; return 1; fi
+  assert_contains "$err" "unsupported OS" &&
+  if err=$(gs stop 2>&1); then fail "stop succeeded"; return 1; fi
+  assert_contains "$err" "unsupported OS"
+}
 test_status_output() {
   make_repos && gs install "$WORK" >/dev/null &&
   out=$(gs status --all --verbose) && assert_contains "$out" "Agent:         not loaded" &&

@@ -63,6 +63,22 @@ case "$1" in
 esac
 exit 0
 EOF
+  # systemctl stub: records calls; tracks enabled/active like the launchctl stub tracks loaded;
+  # `show-environment` fails (no user manager) iff $STUB_DIR/nosystemd exists
+  cat > "$T/bin/systemctl" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$STUB_DIR/systemctl.calls"
+[ "$1" = --user ] && shift
+cmd=$1
+case "$cmd" in
+  show-environment) [ -e "$STUB_DIR/nosystemd" ] && exit 1 ;;
+  enable) touch "$STUB_DIR/enabled" ;;
+  restart) touch "$STUB_DIR/active" ;;
+  disable) rm -f "$STUB_DIR/enabled"; case " $* " in *" --now "*) rm -f "$STUB_DIR/active" ;; esac ;;
+  is-active) [ -e "$STUB_DIR/active" ] || exit 3 ;;
+esac
+exit 0
+EOF
   cat > "$T/bin/notify" <<'EOF'
 #!/bin/sh
 printf '%s|%s\n' "$1" "$2" >> "$STUB_DIR/notify.calls"
@@ -79,9 +95,9 @@ else
 fi
 exit 0
 EOF
-  chmod +x "$T/bin/launchctl" "$T/bin/notify" "$T/bin/route"
+  chmod +x "$T/bin/launchctl" "$T/bin/systemctl" "$T/bin/notify" "$T/bin/route"
   TO=$(( $$ % 3000 + 100 ))  # a fetch timeout of its own: sleeper told apart by length, see marked
-  export STUB_DIR="$T" GIT_SYNC_LAUNCHCTL="$T/bin/launchctl" GIT_SYNC_NOTIFY_CMD="$T/bin/notify"
+  export STUB_DIR="$T" GIT_SYNC_LAUNCHCTL="$T/bin/launchctl" GIT_SYNC_SYSTEMCTL="$T/bin/systemctl" GIT_SYNC_NOTIFY_CMD="$T/bin/notify"
   export GIT_SYNC_ROUTE="$T/bin/route"
   export GIT_SYNC_OS=Darwin
   # lowers the 30s minimum of sync.fetchTimeout so tests can use short timeouts

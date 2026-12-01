@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- On Linux, `git-sync start` sets up the agent as a systemd user timer (`git-sync.timer` and `git-sync.service` in `${XDG_CONFIG_HOME:-~/.config}/systemd/user`) running every `sync.period`; `stop` removes it and `status` shows whether it is loaded. Without a systemd user session `start` fails with `systemd user session not available`; git-sync never enables lingering.
+
 ## v0.2.1 (2026-12-02)
 
 - `git-sync status -a` is fast again: it checks repos for hazards in parallel and starts fewer git processes per repo (v0.2.0 took seconds with a few dozen repos).

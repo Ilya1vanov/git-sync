@@ -44,8 +44,8 @@ git-sync runs as you, with your credentials. It does not sandbox git.
   URLs in those errors, but avoid credentials in remote URLs anyway.
 - **Environment.** `GIT_SYNC_*` variables (for example
   `GIT_SYNC_NOTIFY_CMD`) override paths and commands for tests and are
-  trusted. The launchd agent receives only `PATH` and `GIT_SYNC_HOME`,
-  captured at `git-sync start`.
+  trusted. The agent (launchd plist on macOS, systemd unit on Linux)
+  receives only `PATH` and `GIT_SYNC_HOME`, captured at `git-sync start`.
 
 Config values that git-sync parses as numbers are validated on every read, so
 a hand-edited `~/.git-sync/config` or `git-sync.*` repo key cannot inject

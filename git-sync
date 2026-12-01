@@ -1,5 +1,5 @@
 #!/bin/sh
-# git-sync: keep git repos fresh on macOS via launchd.
+# git-sync: keep git repos fresh on macOS and Linux via a per-user scheduled agent.
 set -u
 
 # ---- constants ----
@@ -12,14 +12,20 @@ GS_STATE="$GS_HOME/state"
 GS_LOG="$GS_HOME/git-sync.log"
 GS_AGENT_LOG="$GS_HOME/agent.log"
 GS_LOCK="$GS_HOME/lock"
-GS_AGENTS_DIR=${GIT_SYNC_AGENTS_DIR:-$HOME/Library/LaunchAgents}
+# Platform (Darwin, Linux, other): only the agent, the notifier and the offline check branch on it.
+GS_OS=${GIT_SYNC_OS:-$(uname -s 2>/dev/null)}
+case $GS_OS in
+  Linux) GS_AGENTS_DIR=${GIT_SYNC_AGENTS_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user} ;;
+  *) GS_AGENTS_DIR=${GIT_SYNC_AGENTS_DIR:-$HOME/Library/LaunchAgents} ;;
+esac
 GS_LABEL=com.git-sync.agent
 GS_PLIST="$GS_AGENTS_DIR/$GS_LABEL.plist"
 GS_LAUNCHCTL=${GIT_SYNC_LAUNCHCTL:-launchctl}
+GS_SERVICE="$GS_AGENTS_DIR/git-sync.service"
+GS_TIMER="$GS_AGENTS_DIR/git-sync.timer"
+GS_SYSTEMCTL=${GIT_SYNC_SYSTEMCTL:-systemctl}
 GS_ROUTE=${GIT_SYNC_ROUTE:-/sbin/route}
 GS_PROC_NET=${GIT_SYNC_PROC_NET:-/proc/net}
-# Platform (Darwin, Linux, other): only the agent, the notifier and the offline check branch on it.
-GS_OS=${GIT_SYNC_OS:-$(uname -s 2>/dev/null)}
 # Caller's original GIT_SSH_COMMAND (set-ness and value), restored per repo by git_env_for.
 GS_ORIG_SSH_SET=${GIT_SSH_COMMAND+set}
 GS_ORIG_SSH_CMD=${GIT_SSH_COMMAND-}
@@ -1251,12 +1257,49 @@ agent_write_plist() {
   } > "$GS_PLIST" || die "cannot write $GS_PLIST"
 }
 
+# systemd_escape VALUE: VALUE for use inside double quotes in a unit file.
+systemd_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g' -e 's/\$/$$/g'
+}
+
+agent_write_units() {
+  local self secs logp
+  self=$(self_path) || die "cannot resolve own path"
+  secs=$(parse_period "$(cfg_get sync.period)")
+  logp=$(printf '%s' "$GS_AGENT_LOG" | sed 's/%/%%/g')
+  mkdir -p "$GS_AGENTS_DIR" || die "cannot create $GS_AGENTS_DIR"
+  {
+    printf '%s\n' '[Unit]' 'Description=git-sync job run' '' '[Service]' 'Type=oneshot'
+    printf 'ExecStart="%s" sync --all --job\n' "$(systemd_escape "$self")"
+    printf 'Environment="PATH=%s"\n' "$(systemd_escape "${PATH-}")"
+    printf 'Environment="GIT_SYNC_HOME=%s"\n' "$(systemd_escape "$GS_HOME")"
+    printf 'StandardOutput=append:%s\n' "$logp"
+    printf 'StandardError=append:%s\n' "$logp"
+  } > "$GS_SERVICE" || die "cannot write $GS_SERVICE"
+  {
+    printf '%s\n' '[Unit]' 'Description=git-sync job run timer' '' '[Timer]' 'OnActiveSec=0'
+    printf 'OnUnitActiveSec=%ss\n' "$secs"
+    printf '%s\n' 'AccuracySec=1s' '' '[Install]' 'WantedBy=timers.target'
+  } > "$GS_TIMER" || die "cannot write $GS_TIMER"
+}
+
 agent_loaded() {
-  $GS_LAUNCHCTL print "gui/$(id -u)/$GS_LABEL" >/dev/null 2>&1
+  case $GS_OS in
+    Darwin) $GS_LAUNCHCTL print "gui/$(id -u)/$GS_LABEL" >/dev/null 2>&1 ;;
+    Linux) $GS_SYSTEMCTL --user is-active --quiet git-sync.timer >/dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+
+agent_installed() {
+  case $GS_OS in
+    Linux) [ -f "$GS_TIMER" ] ;;
+    *) [ -f "$GS_PLIST" ] ;;
+  esac
 }
 
 agent_reload_if_installed() {
-  if [ -f "$GS_PLIST" ]; then cmd_start >/dev/null; fi
+  if agent_installed; then cmd_start >/dev/null; fi
 }
 
 # ---- notifications ----
@@ -1415,8 +1458,8 @@ Commands:
   uninstall      Remove a repo, or every repo in a folder, from the sync list, or stop watching a folder
   list           List synced repos, watched roots and exclusions
   status         Show the sync status of one repo or of all repos
-  start          Load the launchd agent
-  stop           Unload the launchd agent
+  start          Load the agent
+  stop           Unload the agent
   config         Show or change configuration
   sync           Sync one repo or all listed repos
   notifications  Show or toggle notifications
@@ -1488,7 +1531,7 @@ EOF
     start) cat <<'EOF'
 Usage: git-sync start
 
-Load the launchd agent that runs sync --all periodically.
+Load the agent that runs sync --all periodically.
 
 Options:
   -h, --help Show this help
@@ -1497,7 +1540,7 @@ EOF
     stop) cat <<'EOF'
 Usage: git-sync stop
 
-Unload and remove the launchd agent.
+Unload and remove the agent.
 
 Options:
   -h, --help Show this help
@@ -2140,12 +2183,28 @@ args_none() {
 cmd_start() {
   local period
   args_none start "$@"
+  case $GS_OS in
+    Darwin|Linux) ;;
+    *) die "unsupported OS" ;;
+  esac
+  if [ "$GS_OS" = Linux ]; then
+    $GS_SYSTEMCTL --user show-environment >/dev/null 2>&1 || die "systemd user session not available"
+  fi
   init_home
-  agent_write_plist
-  : > "$GS_AGENT_LOG"
-  rm -f "$GS_HOME/launchd.log"
-  $GS_LAUNCHCTL bootout "gui/$(id -u)/$GS_LABEL" >/dev/null 2>&1
-  $GS_LAUNCHCTL bootstrap "gui/$(id -u)" "$GS_PLIST" || die "launchctl bootstrap failed"
+  if [ "$GS_OS" = Linux ]; then
+    agent_write_units
+    : > "$GS_AGENT_LOG"
+    rm -f "$GS_HOME/launchd.log"
+    $GS_SYSTEMCTL --user daemon-reload || die "systemctl daemon-reload failed"
+    $GS_SYSTEMCTL --user enable git-sync.timer >/dev/null 2>&1 || die "systemctl enable failed"
+    $GS_SYSTEMCTL --user restart git-sync.timer || die "systemctl restart failed"
+  else
+    agent_write_plist
+    : > "$GS_AGENT_LOG"
+    rm -f "$GS_HOME/launchd.log"
+    $GS_LAUNCHCTL bootout "gui/$(id -u)/$GS_LABEL" >/dev/null 2>&1
+    $GS_LAUNCHCTL bootstrap "gui/$(id -u)" "$GS_PLIST" || die "launchctl bootstrap failed"
+  fi
   period=$(cfg_get sync.period)
   log_msg INFO "agent started (every $period)"
   echo "Started (every $period)"
@@ -2153,8 +2212,16 @@ cmd_start() {
 
 cmd_stop() {
   args_none stop "$@"
-  $GS_LAUNCHCTL bootout "gui/$(id -u)/$GS_LABEL" >/dev/null 2>&1
-  rm -f "$GS_PLIST"
+  case $GS_OS in
+    Darwin)
+      $GS_LAUNCHCTL bootout "gui/$(id -u)/$GS_LABEL" >/dev/null 2>&1
+      rm -f "$GS_PLIST" ;;
+    Linux)
+      $GS_SYSTEMCTL --user disable --now git-sync.timer >/dev/null 2>&1
+      rm -f "$GS_TIMER" "$GS_SERVICE"
+      $GS_SYSTEMCTL --user daemon-reload >/dev/null 2>&1 ;;
+    *) die "unsupported OS" ;;
+  esac
   log_msg INFO "agent stopped"
   echo "Stopped"
 }

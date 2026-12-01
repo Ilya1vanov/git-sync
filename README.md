@@ -1,7 +1,8 @@
 # git-sync
 
-git-sync keeps local clones fresh in the background on macOS. A launchd agent
-periodically fetches the remotes of the repos you install and fast-forwards
+git-sync keeps local clones fresh in the background on macOS and Linux. A
+per-user scheduled agent (a launchd agent on macOS, a systemd user timer on
+Linux) periodically fetches the remotes of the repos you install and fast-forwards
 selected local branches, but only when that is safe. It never merges, rebases,
 resets, stashes or commits. Anything that would need judgment is recorded as a
 *blocker* and left alone.
@@ -26,7 +27,7 @@ cd /path/to/repo
 git-sync install       # install the repo (repeat per repo)
 git-sync install -r ~/projects   # or: install every repo directly inside a folder
 git-sync install -rw ~/projects   # ...and future clones there too (see Watched roots)
-git-sync start         # write the LaunchAgent and load it
+git-sync start         # write the agent (launchd agent or systemd user timer) and load it
 ```
 
 `git-sync start` is idempotent and also reloads the agent. Changing the
@@ -144,7 +145,7 @@ a blocker.
 
 Caution: with `sync.ffCheckedOut=true` the in-place fast-forward is a real
 `git merge --ff-only`, so the repo's `post-merge` hook runs unattended under
-launchd (no terminal, launchd's environment).
+the agent (no terminal, the agent's environment).
 
 ## Configuration
 
@@ -465,7 +466,7 @@ the warnings below; it is left out for a clean repo. See [Hazards](#hazards).
 
 For the first and third states (in the sync list, pending watch install) the
 report ends with warnings when the shown status may be stale: `agent not
-loaded` if the launchd agent is not loaded, and `offline: skipped since <first
+loaded` if the agent is not loaded, and `offline: skipped since <first
 skip> (last <latest skip>)` during an offline streak (same values as the
 `Offline:` line of `status --all`) and `Update available: <version> (run
 'git-sync update')` when the cached update check found a newer release. Excluded and not-installed repos show
@@ -508,7 +509,20 @@ set; everything else uses the defaults.
 | `git-sync.log`, `git-sync.log.1` | Rotating log; rotates when over `log.maxSize` |
 | `agent.log` | Agent stdout/stderr, truncated on each `start` |
 
-The LaunchAgent is `~/Library/LaunchAgents/com.git-sync.agent.plist`.
+The agent is, per platform:
+
+- macOS: the launchd agent `~/Library/LaunchAgents/com.git-sync.agent.plist`.
+- Linux: the systemd user timer `git-sync.timer` and its oneshot
+  `git-sync.service` in `${XDG_CONFIG_HOME:-~/.config}/systemd/user`. The timer
+  fires at `start`, then every `sync.period`; `git-sync status` shows `agent: not
+  loaded` when it is not active. `start` needs a systemd user session and
+  otherwise fails with `systemd user session not available` (other commands keep
+  working). git-sync never enables lingering; for runs while you are logged out,
+  run `loginctl enable-linger` yourself.
+
+Either way the agent runs this copy of git-sync with `sync --all --job`, with the
+`PATH` and `GIT_SYNC_HOME` you had at `start`. Other platforms: `start` and `stop`
+fail with `unsupported OS`.
 
 ## Notifications
 
@@ -536,7 +550,7 @@ A legacy `start` in `notify.events` is ignored.
 
 On macOS, delivery uses `osascript`, so notifications appear as coming from
 "Script Editor". You may need to allow notifications for Script Editor in System
-Settings > Notifications. Delivery from a launchd agent is not guaranteed;
+Settings > Notifications. Delivery from the agent is not guaranteed;
 failures are logged and ignored.
 
 On Linux, delivery uses `notify-send` (optional) and needs a desktop session bus.
@@ -546,7 +560,7 @@ It is best-effort: without `notify-send` or a session bus, the run only logs
 ## Removal
 
 ```sh
-git-sync stop                  # unload agent, remove the plist
+git-sync stop                  # unload the agent, remove its files
 rm "${PREFIX:-$HOME/.local/bin}/git-sync"
 rm -r "${XDG_DATA_HOME:-$HOME/.local/share}/git-sync"
 rm -r ~/.git-sync
@@ -587,8 +601,8 @@ sh tests/run.sh                 # all tests
 sh tests/run.sh test_name ...   # selected tests
 ```
 
-Tests run in temporary sandboxes with stubbed `launchctl`, `route` and notifier, so they
-never touch your real `~/.git-sync` or LaunchAgents. Completion tests need zsh for the zsh cases and skip them without it.
+Tests run in temporary sandboxes with stubbed `launchctl`, `systemctl`, `route` and notifier, so they
+never touch your real `~/.git-sync` or agent files. Completion tests need zsh for the zsh cases and skip them without it.
 
 ## Security
 

@@ -19,6 +19,10 @@ _Avoid_: install for placing git-sync itself on a machine (that is setup)
 Placing git-sync on a machine, with the one-line installer or `sh install.sh` from a clone.
 _Avoid_: install
 
+**Agent**:
+The per-user scheduled job that starts job runs: a launchd agent on macOS, a systemd user timer on Linux. Started with `git-sync start`, removed with `git-sync stop`.
+_Avoid_: daemon, launchd agent (as the general term)
+
 **Release**:
 A `vX.Y.Z` tag on `main`; what users get by default.
 
