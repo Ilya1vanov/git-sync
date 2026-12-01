@@ -337,6 +337,7 @@ has_default_route_linux() {
     return 0
   fi
   [ -z "$out" ] || return 0
+  [ -e "$GS_PROC_NET/ipv6_route" ] || return 1 # IPv6 disabled: no IPv6 default
   if ! out=$(awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $10 != "lo" { print "y"; exit }' "$GS_PROC_NET/ipv6_route" 2>/dev/null); then
     log_msg WARN "offline check failed: cannot read $GS_PROC_NET/ipv6_route"
     return 0

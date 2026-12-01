@@ -684,6 +684,13 @@ test_offline_linux_no_default_skips() {
   assert_no_file "$T/route.calls" && assert_contains "$(streak_get since)" "T" &&
   assert_contains "$(cat "$GIT_SYNC_HOME/git-sync.log")" "INFO offline, run skipped"
 }
+test_offline_linux_no_ipv6_table_skips() {
+  # IPv6 disabled: no ipv6_route file; with no IPv4 default either, that is offline, silently.
+  make_repos && gs install "$WORK" >/dev/null && linux_net "$LX_V4LOCAL" "" && rm "$T/proc/ipv6_route" || return 1
+  out=$(gs sync --all 2>&1); rc=$?
+  assert_eq $rc 1 && assert_eq "$out" offline &&
+  assert_not_contains "$(cat "$GIT_SYNC_HOME/git-sync.log")" "WARN offline check failed"
+}
 test_offline_linux_unreadable_table_syncs() {
   make_repos && gs install "$WORK" >/dev/null && linux_net "$LX_V4LOCAL" "" && export GIT_SYNC_PROC_NET="$T/no such dir" || return 1
   out=$(gs sync --all 2>&1); rc=$?
