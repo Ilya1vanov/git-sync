@@ -1364,22 +1364,39 @@ init_home() {
   chmod 700 "$GS_HOME" 2>/dev/null || warn "cannot set permissions of $GS_HOME"
 }
 
-cmd_install() {
-  local root=0 watch=0
-  args_expand install "$@"
+# dir_flags CMD ARG...: the -r/--root and -w/--watch options of install and
+# uninstall. Sets DF_ROOT, DF_WATCH and GS_ARGS (the quoted <dir>/<target>, if any);
+# with either flag exactly one <dir> is required, else at most one <target>.
+dir_flags() {
+  local cmd=$1
+  shift
+  DF_ROOT=0 DF_WATCH=0
+  args_expand "$cmd" "$@"
   eval "set -- $GS_ARGS"
   while [ $# -gt 0 ]; do
     case "$1" in
       --) shift; break ;;
-      -r|--root) root=1 ;;
-      -w|--watch) watch=1 ;;
-      *) usage_die install "unknown option: $1" ;;
+      -r|--root) DF_ROOT=1 ;;
+      -w|--watch) DF_WATCH=1 ;;
+      *) usage_die "$cmd" "unknown option: $1" ;;
     esac
     shift
   done
-  [ $# -le 1 ] || usage_die install "too many arguments"
+  [ $# -le 1 ] || usage_die "$cmd" "too many arguments"
+  if [ "$DF_ROOT" = 1 ] || [ "$DF_WATCH" = 1 ]; then
+    [ $# -eq 1 ] || usage_die "$cmd" "--root and --watch need <dir>"
+  fi
+  GS_ARGS=
+  [ $# -eq 0 ] || GS_ARGS=$(sh_quote "$1")
+}
+
+cmd_install() {
+  local root watch
+  dir_flags install "$@"
+  eval "set -- $GS_ARGS"
+  root=$DF_ROOT watch=$DF_WATCH
+  init_home
   if [ "$root" = 1 ] || [ "$watch" = 1 ]; then
-    [ $# -eq 1 ] || usage_die install "--root and --watch need <dir>"
     install_root "$1" "$root" "$watch"
     return
   fi
@@ -1611,21 +1628,11 @@ EOF2
 }
 
 cmd_uninstall() {
-  local root=0 watch=0
-  args_expand uninstall "$@"
+  local root watch
+  dir_flags uninstall "$@"
   eval "set -- $GS_ARGS"
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --) shift; break ;;
-      -r|--root) root=1 ;;
-      -w|--watch) watch=1 ;;
-      *) usage_die uninstall "unknown option: $1" ;;
-    esac
-    shift
-  done
-  [ $# -le 1 ] || usage_die uninstall "too many arguments"
+  root=$DF_ROOT watch=$DF_WATCH
   if [ "$root" = 1 ] || [ "$watch" = 1 ]; then
-    [ $# -eq 1 ] || usage_die uninstall "--root and --watch need <dir>"
     # The watch goes first, so uninstalling the repos creates no exclusions.
     if [ "$watch" = 1 ]; then
       if [ "$root" = 1 ]; then
@@ -1639,7 +1646,7 @@ cmd_uninstall() {
     fi
     return
   fi
-  local target=${1:-.} repo root=
+  local target=${1:-.} repo wroot=
   if [ -d "$target" ] && repo=$(resolve_repo "$target"); then
     :
   else
@@ -1649,11 +1656,11 @@ cmd_uninstall() {
   # Reachable from a watched root: exclude it so the next scan doesn't add it
   # back. Excluded before unlisting, so a concurrent scan (uninstall takes no
   # lock) always sees it as listed or excluded, never as new.
-  if ! repo_excluded "$repo" && root=$(watched_root_of "$repo"); then
+  if ! repo_excluded "$repo" && wroot=$(watched_root_of "$repo"); then
     git config -f "$GS_CONFIG" --add sync.exclude "$repo" || die "cannot write $GS_CONFIG"
     log_msg INFO "exclude: $repo"
   else
-    root=
+    wroot=
   fi
   # --unset-all: an install racing a watch scan (neither shares the run lock
   # with the other's write) can list a repo twice.
@@ -1662,7 +1669,7 @@ cmd_uninstall() {
   rm -f "$(status_file "$repo")"
   log_msg INFO "uninstall: $repo"
   echo "Uninstalled: $repo"
-  [ -z "$root" ] || echo "Excluded from watched root $root"
+  [ -z "$wroot" ] || echo "Excluded from watched root $wroot"
 }
 
 cmd_list() {
@@ -1730,6 +1737,7 @@ cmd_sync() {
   [ $# -le 1 ] || usage_die sync "too many arguments"
   path=${1:-}
   [ "$all" = 0 ] || [ -z "$path" ] || usage_die sync "use either --all or <path>"
+  init_home
   # --all reads its entries after the watch scan, under the lock.
   if [ -n "$path" ]; then
     repo=$(resolve_repo "$path") || die "not a git repository: $path"
@@ -1929,6 +1937,7 @@ args_none() {
 cmd_start() {
   local period
   args_none start "$@"
+  init_home
   agent_write_plist
   : > "$GS_LAUNCHD_LOG"
   $GS_LAUNCHCTL bootout "gui/$(id -u)/$GS_LABEL" >/dev/null 2>&1
@@ -2183,9 +2192,6 @@ status_local() {
 
 # ---- dispatch ----
 cmd=${1:-help}
-case "$cmd" in
-  install|start|sync) init_home ;;
-esac
 case "$cmd" in
   -h|--help) help_top ;;
   help) [ $# -eq 0 ] || shift; cmd_help "$@" ;;

@@ -212,6 +212,13 @@ test_start_help_follows_glossary() {
   out=$(gs start --help) && assert_contains "$out" "Load the launchd agent" &&
   assert_not_contains "$out" "Install" && assert_not_contains "$(grep -v 'maintenance start/register' "$ROOT/README.md")" "register"
 }
+test_help_and_usage_errors_create_no_home() {
+  gs install -h >/dev/null && gs start --help >/dev/null && gs sync --help >/dev/null &&
+  gs install a b >/dev/null 2>&1; assert_eq $? 2 &&
+  gs start x >/dev/null 2>&1; assert_eq $? 2 &&
+  gs sync --all x >/dev/null 2>&1; assert_eq $? 2 &&
+  assert_no_file "$GIT_SYNC_HOME"
+}
 test_combined_short_flags() {
   make_repos && gs install "$WORK" >/dev/null &&
   assert_eq "$(gs status -vl --all)" "$(gs status -v -l --all)" &&
