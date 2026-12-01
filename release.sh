@@ -7,7 +7,9 @@
 # A release renames `## Unreleased` in CHANGELOG.md to `## vX.Y.Z (date)`, bumps
 # GS_VERSION in git-sync, commits `release: git-sync vX.Y.Z`, tags it (annotated),
 # fast-forwards `main` and pushes develop, main and the tag. It writes no prose:
-# the changelog entry is written beforehand as normal work on develop.
+# the changelog entry is written beforehand as normal work on develop. It leaves
+# an empty `## Unreleased` heading above the new entry, so the next release
+# refuses until a new entry is written.
 # Every precondition is checked before anything is changed.
 set -u
 
@@ -32,16 +34,20 @@ has_text() { grep -q '[^[:space:]]'; }
 # version_in FILE: prints the GS_VERSION literal.
 version_in() { sed -n "s/^GS_VERSION='\([0-9]*\.[0-9]*\.[0-9]*\)'\$/\1/p" "$1"; }
 
-# verify TAG: the tag (or HEAD, before the tag exists) holds a GS_VERSION equal
-# to the tag and a non-empty changelog entry; prints the entry.
+# verify TAG [REF]: REF (default: the tag itself, which must exist) holds a
+# GS_VERSION equal to TAG and a non-empty changelog entry; prints the entry.
+# Only the release flow passes REF=HEAD, to check the commit before tagging it.
 verify() {
-  local tag=$1 ref v entry
+  local tag=$1 ref=${2:-} v entry
   case "$tag" in
     v[0-9]*.[0-9]*.[0-9]*) ;;
     *) die "not a release tag: $tag (expected vX.Y.Z)" ;;
   esac
   case "${tag#v}" in *[!0-9.]*) die "not a release tag: $tag (expected vX.Y.Z)" ;; esac
-  if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then ref=$tag; else ref=HEAD; fi
+  if [ -z "$ref" ]; then
+    git rev-parse -q --verify "refs/tags/$tag" >/dev/null || die "tag $tag does not exist"
+    ref=$tag
+  fi
   git show "$ref:git-sync" > "$VTMP/git-sync" 2>/dev/null || die "no git-sync at $ref"
   git show "$ref:CHANGELOG.md" > "$VTMP/CHANGELOG.md" 2>/dev/null || die "no CHANGELOG.md at $ref"
   v=$(version_in "$VTMP/git-sync")
@@ -84,6 +90,10 @@ main() {
     git merge-base --is-ancestor refs/remotes/origin/main HEAD ||
       die "origin/main is not an ancestor of develop; it cannot be fast-forwarded"
   fi
+  git worktree list --porcelain | awk '
+    /^worktree / { w = substr($0, 10) } $1 == "branch" && $2 == "refs/heads/main" { print w; exit }' > "$VTMP/main-wt"
+  [ ! -s "$VTMP/main-wt" ] ||
+    die "main is checked out in $(cat "$VTMP/main-wt"); release.sh moves it with update-ref (check out another branch there first)"
   [ -f CHANGELOG.md ] || die "CHANGELOG.md is missing"
   grep -q '^## Unreleased$' CHANGELOG.md || die "CHANGELOG.md has no '## Unreleased' section"
   section CHANGELOG.md '## Unreleased' | has_text || die "the '## Unreleased' section of CHANGELOG.md is empty"
@@ -117,7 +127,7 @@ EOF2
   sed "s/^GS_VERSION=.*/GS_VERSION='$new'/" git-sync > "$VTMP/git-sync" &&
     cat "$VTMP/git-sync" > git-sync || die "cannot write git-sync"
   git commit -qam "release: git-sync $tag" || die "cannot commit"
-  verify "$tag" >/dev/null || die "verification of $tag failed (release commit left on develop, not tagged)"
+  verify "$tag" HEAD >/dev/null || die "verification of $tag failed (release commit left on develop, not tagged)"
   git tag -a "$tag" -m "git-sync $tag" || die "cannot tag $tag"
   git update-ref refs/heads/main HEAD || die "cannot fast-forward main"
   git push -q --atomic origin develop main "refs/tags/$tag" || die "push failed; the release commit, tag and main exist locally"

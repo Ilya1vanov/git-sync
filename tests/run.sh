@@ -247,7 +247,7 @@ test_install_sh_rerun_messages() {
   sed "s/^GS_VERSION=.*/GS_VERSION='9.9.9'/" "$T/src/git-sync" > "$T/src/g" && mv "$T/src/g" "$T/src/git-sync" &&
   git -C "$T/src" commit -qam next &&
   git -C "$T/src" archive --prefix=git-sync-main/ -o "$T/archive.tar.gz" HEAD &&
-  assert_contains "$(oneliner)" "git-sync updated $a → 9.9.9" &&
+  assert_contains "$(oneliner)" "git-sync changed $a → 9.9.9" &&
   git -C "$T/src" archive --prefix=git-sync-old/ -o "$T/archive.tar.gz" HEAD~1 &&
   assert_contains "$(GIT_SYNC_REF=old oneliner)" "git-sync changed 9.9.9 → $a"
 }
@@ -2407,7 +2407,7 @@ test_update_without_terminal_lists_changes_only() {
   assert_contains "$out" "Change 0.3.0." && assert_contains "$out" "Change 0.2.0." &&
   assert_not_contains "$out" "Change 0.1.0." &&
   case $out in *"Change 0.3.0."*"Change 0.2.0."*) ;; *) fail "newest first expected in: $out" ;; esac &&
-  assert_contains "$out" "Run 'git-sync update --yes' to install it." &&
+  assert_contains "$out" "Run 'git-sync update --yes' to update." &&
   assert_not_contains "$out" "Update now?" &&
   assert_eq "$(upd --version)" "git-sync 0.1.0"
 }
@@ -2438,6 +2438,21 @@ test_install_sh_release_ref_reports_updated() {
   git -C "$T/src" archive --prefix=git-sync-v9.9.9/ -o "$T/archive.tar.gz" HEAD &&
   assert_contains "$(GIT_SYNC_REF=v9.9.9 oneliner)" "git-sync updated 0.0.0 → 9.9.9"
 }
+# setup_version VERSION REF: runs the one-liner for a source whose GS_VERSION is VERSION.
+setup_version() {
+  sed "s/^GS_VERSION=.*/GS_VERSION='$1'/" "$ROOT/git-sync" > "$T/g" && rm -rf "$T/src" && make_src &&
+  cp "$T/g" "$T/src/git-sync" && git -C "$T/src" commit -qam "v$1" &&
+  git -C "$T/src" archive --prefix=git-sync-x/ -o "$T/archive.tar.gz" HEAD &&
+  GIT_SYNC_REF=$2 oneliner
+}
+test_install_sh_reports_updated_only_for_a_newer_release_tag() {
+  setup_version 1.2.0 main >/dev/null &&
+  assert_contains "$(setup_version 1.10.0 v1.10.0)" "git-sync updated 1.2.0 → 1.10.0" &&
+  assert_contains "$(setup_version 1.2.0 v1.2.0)" "git-sync changed 1.10.0 → 1.2.0" &&
+  assert_contains "$(setup_version 2.0.0 v2-experiment)" "git-sync changed 1.2.0 → 2.0.0" &&
+  assert_contains "$(setup_version 2.1.0 main)" "git-sync changed 2.0.0 → 2.1.0" &&
+  assert_contains "$(setup_version 2.1.0 v2.1.0)" "git-sync 2.1.0 is up to date (reinstalled)"
+}
 test_update_failed_lookup_changes_nothing() {
   make_updates 0.1.0 0.2.0 &&
   GIT_SYNC_RELEASES_URL="$T/missing.git" GIT_SYNC_DOWNLOAD_URL="file://$T/dl" "$T/b in/git-sync" update -y </dev/null >/dev/null 2>"$T/err"; rc=$?
@@ -2454,12 +2469,61 @@ test_update_failed_download_changes_nothing() {
   make_updates 0.1.0 0.2.0 && rm "$T/dl/v0.2.0/archive.tar.gz" &&
   upd update -y </dev/null >/dev/null 2>"$T/err"; rc=$?
   assert_eq "$rc" 1 &&
-  assert_contains "$(cat "$T/err")" "git-sync: could not look up the latest release (" &&
+  assert_contains "$(cat "$T/err")" "git-sync: could not download git-sync 0.2.0 (" &&
   assert_contains "$(cat "$T/err")" "Nothing was changed." &&
+  assert_not_contains "$(cat "$T/err")" "look up" &&
   assert_eq "$(upd --version)" "git-sync 0.1.0" &&
   rm "$T/dl/v0.2.0/CHANGELOG.md" &&
   upd update </dev/null >/dev/null 2>"$T/err"; rc=$?
-  assert_eq "$rc" 1 && assert_contains "$(cat "$T/err")" "Nothing was changed."
+  assert_eq "$rc" 1 && assert_contains "$(cat "$T/err")" "could not download git-sync 0.2.0 (" &&
+  assert_contains "$(cat "$T/err")" "Nothing was changed."
+}
+# fake_git_lookup_fails: a `git` first on PATH that fails `ls-remote` silently.
+fake_git_lookup_fails() {
+  mkdir -p "$T/fakegit" &&
+  printf '#!/bin/sh\ncase "$*" in *ls-remote*) exit 3 ;; esac\nexec "%s" "$@"\n' "$(command -v git)" > "$T/fakegit/git" &&
+  chmod +x "$T/fakegit/git"
+}
+test_update_silent_lookup_failure_reports_exit_status() {
+  make_updates 0.1.0 0.2.0 && fake_git_lookup_fails &&
+  PATH="$T/fakegit:$PATH" upd update </dev/null >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 1 &&
+  assert_contains "$(cat "$T/err")" "could not look up the latest release (git exited with status 3)" &&
+  assert_not_contains "$(cat "$T/err")" "no releases found"
+}
+test_update_lookup_stopped_on_terminal_input() {
+  command -v expect >/dev/null || { echo "    (skipped: no expect)" >&2; return 0; }
+  make_updates 0.1.0 0.2.0 && gs config --global sync.fetchTimeout $TO &&
+  printf '#!/bin/sh\nprintf "Password: " >/dev/tty; read x </dev/tty; exit 1\n' > "$T/bin/ssh" &&
+  chmod +x "$T/bin/ssh" &&
+  printf 'set timeout 30\nspawn -noecho {*}$argv\nexpect eof\n' > "$T/tty.exp" || return 1
+  ( unset GIT_SSH_COMMAND GIT_SSH; PATH="$T/bin:$PATH"
+    GIT_SYNC_RELEASES_URL=ssh://example.invalid/x.git expect -f "$T/tty.exp" "$T/b in/git-sync" update ) > "$T/tty.out" 2>&1
+  assert_contains "$(cat "$T/tty.out")" "could not look up the latest release (stopped waiting for terminal input)" &&
+  assert_not_contains "$(cat "$T/tty.out")" "no releases found" &&
+  assert_eq "$(marked $TO)" ""
+}
+test_update_interrupt_reaps_lookup_and_cleans_up() {
+  make_updates 0.1.0 0.2.0 && hang_stub && mkdir "$T/tmp" &&
+  gs config --global sync.fetchTimeout $TO || return 1
+  for sig in TERM INT; do
+    rm -f "$T"/hang.*
+    set -m
+    ( unset GIT_SSH_COMMAND GIT_SSH; PATH="$T/bin:$PATH"; TMPDIR="$T/tmp"
+      GIT_SYNC_RELEASES_URL=ssh://example.invalid/x.git "$T/b in/git-sync" update >"$T/int.out" 2>&1 ) &
+    pid=$!
+    set +m
+    poll 100 'fetches 1' || { echo "    never ready ($sig)"; kill -KILL -"$pid"; return 1; }
+    if [ "$sig" = INT ]; then kill -INT -"$pid"; else kill -TERM $(pgrep -f "$T/b in/git-sync update"); fi
+    poll 80 '! kill -0 "$pid" 2>/dev/null' || { echo "    still alive after $sig"; kill -KILL -"$pid"; return 1; }
+    wait "$pid" 2>/dev/null
+    poll 30 '[ -z "$(marked $TO)" ]' || { echo "    leaked: $(marked $TO | tr '\n' ' ')"; kill -KILL $(marked $TO); return 1; }
+    assert_eq "$(ls "$T/tmp")" "" "temp dir after $sig" || return 1
+  done
+}
+test_update_ignores_an_unrelated_install_sh_beside_an_installed_copy() {
+  make_updates 0.1.0 0.2.0 && cp "$ROOT/install.sh" "$T/b in/install.sh" &&
+  upd update -y </dev/null >/dev/null 2>&1 && assert_eq "$(upd --version)" "git-sync 0.2.0"
 }
 test_update_refuses_in_a_clone() {
   make_updates 0.1.0 0.2.0 &&
@@ -2468,7 +2532,7 @@ test_update_refuses_in_a_clone() {
   assert_contains "$(cat "$T/err")" "git pull" && assert_contains "$(cat "$T/err")" "sh install.sh"
 }
 test_update_usage_and_help() {
-  assert_contains "$(gs update -h)" "Install the latest release, if newer." &&
+  assert_contains "$(gs update -h)" "Update to the latest release, if newer." &&
   assert_contains "$(gs update --help)" "--yes" &&
   gs update foo >/dev/null 2>"$T/err"; rc=$?
   assert_eq "$rc" 2 && assert_contains "$(cat "$T/err")" "git-sync update: too many arguments"
@@ -2721,6 +2785,16 @@ test_release_verify() {
   git -C "$T/rel" commit -qam v092 && git -C "$T/rel" tag -a v0.9.2 -m x &&
   { rel --verify v0.9.2 >/dev/null 2>&1; assert_eq $? 1; } &&
   { rel --verify >/dev/null 2>&1; assert_eq $? 2; }
+}
+test_release_verify_requires_the_tag_to_exist() {
+  make_release || return 1
+  # HEAD holds a matching version and entry, but no tag exists yet
+  rel --verify v0.3.1 >/dev/null 2>"$T/err"; assert_eq $? 1 &&
+  assert_contains "$(cat "$T/err")" "tag v0.3.1 does not exist"
+}
+test_release_refuses_main_checked_out_in_a_worktree() {
+  make_release && git -C "$T/rel" worktree add -q "$T/wt" main &&
+  rel_refuses "main is checked out in $T/wt" patch
 }
 # --- runner ---
 if [ $# -gt 0 ]; then TESTS="$*"; else

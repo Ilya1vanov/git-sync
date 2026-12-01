@@ -46,15 +46,19 @@ as fetches, bounded by `sync.fetchTimeout`) and picks the highest `vX.Y.Z`:
   changelog entries of every newer release (newest first), and asks
   `Update now? [y/N]`. `-y` / `--yes` skips the question. Without a terminal
   and without `-y` it prints what is available and
-  `Run 'git-sync update --yes' to install it.`, changes nothing and exits 0.
-- Installing replaces the copy that ran (same folder) with that release's
+  `Run 'git-sync update --yes' to update.`, changes nothing and exits 0.
+- Updating replaces the copy that ran (same folder) with that release's
   setup, and reloads a loaded agent onto it.
-- Run from a clone (an `install.sh` beside `git-sync`) it refuses: use
-  `git pull` and `sh install.sh` there. A failed lookup or download prints
-  `git-sync: could not look up the latest release (...). Nothing was changed.`
-  and exits 1.
+- Run from a clone (`install.sh` and `git-sync-completion.sh` beside
+  `git-sync`, in a git working tree) it refuses: use `git pull` and
+  `sh install.sh` there. A failed lookup prints
+  `git-sync: could not look up the latest release (<reason>). Nothing was changed.`
+  (the reason is, for example, a timeout, a prompt that stopped the lookup, or
+  git's error); a failed download prints
+  `git-sync: could not download git-sync A.B.C (...). Nothing was changed.`
+  Both exit 1.
 
-A branch install (see below) is moved to the latest release once it is newer.
+A branch setup (see below) is moved to the latest release once it is newer.
 
 ### Update check
 
@@ -73,14 +77,15 @@ sends nothing about you or your repos. `git-sync config --global update.check
 false` stops all automatic lookups; `update` is then the only time git-sync
 contacts GitHub on its own.
 
-Re-running the setup line also updates. It prints `git-sync updated <old> → <new>`, or
+Re-running the setup line also updates. It prints `git-sync changed <old> → <new>`, or
 `git-sync <version> is up to date (reinstalled)` when nothing changed (the
 files are still rewritten, which repairs a deleted completion file). A loaded
 agent is reloaded onto the new copy; an agent that is not loaded stays off.
 If the agent ran a copy at another path (a different `PREFIX`), the installer
 says that copy still exists; it does not delete it. A failed download changes
-nothing and exits non-zero. `GIT_SYNC_REF=<tag>` sets up that release and
-prints `updated` too.
+nothing and exits non-zero. `GIT_SYNC_REF=vX.Y.Z` sets up that
+release and prints `git-sync updated <old> → <new>` when it is newer than what
+was set up before.
 
 To try a branch before it reaches `main`:
 
@@ -88,8 +93,10 @@ To try a branch before it reaches `main`:
 curl -fsSL https://raw.githubusercontent.com/Ilya1vanov/git-sync/main/install.sh | GIT_SYNC_REF=<branch> sh
 ```
 
-With `GIT_SYNC_REF` the installer prints `git-sync changed <old> → <new>`,
-since it cannot tell a newer commit from an older one.
+Without a release tag as `GIT_SYNC_REF` (the default `main`, or a branch) the
+installer prints `git-sync changed <old> → <new>`, since it cannot tell a newer
+commit from an older one; a release tag older than the setup also prints
+`changed`.
 
 ## Shell completion
 
@@ -518,8 +525,11 @@ A release is a `vX.Y.Z` tag on `main`; day-to-day work lands on `develop`. The
 maintainer writes the entry under `## Unreleased` in `CHANGELOG.md`, then runs
 `sh release.sh <major|minor|patch>` from a clean `develop` in sync with origin.
 It runs the tests, dates the changelog entry, bumps the version, commits,
-tags, fast-forwards `main` and pushes. `sh release.sh --verify vX.Y.Z` checks a
-tag against the version and its changelog entry.
+tags, fast-forwards `main` and pushes. It leaves an empty `## Unreleased`
+heading above the new `## vX.Y.Z (date)` entry, so the next release refuses
+until a new entry is written there. It also refuses if `main` is checked out in
+any worktree. `sh release.sh --verify vX.Y.Z` checks an existing tag against
+the version and its changelog entry.
 
 ## Tests
 

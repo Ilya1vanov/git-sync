@@ -1229,7 +1229,7 @@ Commands:
   config         Show or change configuration
   sync           Sync one repo or all listed repos
   notifications  Show or toggle notifications
-  update         Install the latest release, if newer
+  update         Update to the latest release, if newer
   help           Show this help, or the help of a command
 
 --version shows the installed release.
@@ -1344,10 +1344,10 @@ EOF
     update) cat <<'EOF'
 Usage: git-sync update [-y]
 
-Install the latest release, if newer.
+Update to the latest release, if newer.
 
 Options:
-  -y, --yes  Do not ask before installing
+  -y, --yes  Do not ask before updating
   -h, --help Show this help
 EOF
     ;;
@@ -2145,7 +2145,7 @@ cmd_status() {
     echo "Notifications: disabled"
   fi
   if span=$(offline_span); then echo "Offline:       $span"; fi
-  if span=$(update_available); then echo "Update available: $span (run 'git-sync update')"; fi
+  if span=$(update_line); then echo "$span"; fi
   if [ -z "$(list_repos)" ]; then
     echo "No repos."
     return 0
@@ -2167,7 +2167,7 @@ status_warnings() {
   local span
   if ! agent_loaded; then echo "agent not loaded"; fi
   if span=$(offline_span); then echo "offline: $span"; fi
-  if span=$(update_available); then echo "Update available: $span (run 'git-sync update')"; fi
+  if span=$(update_line); then echo "$span"; fi
 }
 
 # status_local [PATH]: the report for the repo containing PATH (default: the
@@ -2214,44 +2214,55 @@ release_url() {
   fi
 }
 
-# update_fail REASON: a lookup or download that failed; nothing was changed.
-update_fail() {
+# update_lookup_fail REASON: the tag lookup failed; nothing was changed.
+update_lookup_fail() {
   echo "git-sync: could not look up the latest release ($1). Nothing was changed." >&2
   exit 1
 }
 
-# update_get URL FILE SECS: downloads URL to FILE, or fails the update.
-update_get() {
-  curl -fsSL --max-time "$3" "$1" -o "$2" 2>/dev/null || update_fail "cannot download $1"
+# update_download VERSION URL FILE SECS: downloads URL to FILE, or fails the update.
+update_download() {
+  curl -fsSL --max-time "$4" "$2" -o "$3" 2>/dev/null || {
+    echo "git-sync: could not download git-sync $1 (cannot download $2). Nothing was changed." >&2
+    exit 1
+  }
 }
 
-# release_lookup TMPDIR SECS LIMIT: the release versions (X.Y.Z, one per line) of the
-# release repo into TMPDIR/tags, through the stall-proof fetch environment. On
-# failure rc 1 and the reason in REL_ERR.
+# release_lookup TMPDIR LIMIT: the release versions (X.Y.Z, one per line) of the
+# release repo into TMPDIR/tags, bounded by LIMIT (a duration like 5m), through the
+# stall-proof fetch environment. On failure rc 1 and the reason in REL_ERR.
 release_lookup() {
+  local rc
   REL_ERR=
   git_env_for /
-  fetch_bounded "" "" "$2" "$1" "${GIT_SYNC_RELEASES_URL:-https://github.com/Ilya1vanov/git-sync}"
+  fetch_bounded "" "" "$(parse_period "$2")" "$1" "${GIT_SYNC_RELEASES_URL:-https://github.com/Ilya1vanov/git-sync}"
+  rc=$?
   if [ -e "$1/timeout" ]; then
-    REL_ERR="timed out after $3"; return 1
-  elif [ -s "$1/err" ] && ! grep -q 'refs/tags/' "$1/out"; then
-    REL_ERR=$(first_line "$(cat "$1/err")"); return 1
+    REL_ERR="timed out after $2"; return 1
+  elif [ -e "$1/stopped" ]; then
+    REL_ERR="stopped waiting for terminal input"; return 1
+  elif [ "$rc" -ne 0 ]; then
+    REL_ERR=$(first_line "$(cat "$1/err" 2>/dev/null)")
+    [ -n "$REL_ERR" ] || REL_ERR="git exited with status $rc"
+    return 1
   fi
   sed -n 's|^[0-9a-f]*[[:space:]]*refs/tags/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' "$1/out" > "$1/tags"
   [ -s "$1/tags" ] || { REL_ERR="no releases found"; return 1; }
 }
 
-# version_gt A B: rc 0 if release version A is newer than B.
-version_gt() {
-  awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, ".")
-    exit !(x[1] * 1e12 + x[2] * 1e6 + x[3] > y[1] * 1e12 + y[2] * 1e6 + y[3]) }'
+# releases_newer CUR: reads release versions (X.Y.Z) on stdin and prints those
+# newer than CUR, newest first.
+releases_newer() {
+  awk -F. -v cur="$1" '
+    BEGIN { split(cur, c, "."); k = c[1] * 1e12 + c[2] * 1e6 + c[3] }
+    $1 * 1e12 + $2 * 1e6 + $3 > k { printf "%.0f %s\n", $1 * 1e12 + $2 * 1e6 + $3, $0 }' | sort -rn | awk '{print $2}'
 }
 
 # update_check: the Update check, at most once per 24h (state: update.checkedAt in
 # epoch seconds, update.latest). Silent; a failed lookup keeps the cached latest
 # and is retried after 24h.
 update_check() {
-  local at nowt tmp latest v
+  local at nowt tmp latest
   [ "$(cfg_get update.check)" = true ] || return 0
   nowt=$(date +%s)
   at=$(git config -f "$GS_STATE" update.checkedAt 2>/dev/null) || at=
@@ -2263,11 +2274,8 @@ update_check() {
   if ! git config -f "$GS_STATE" update.checkedAt "$nowt" 2>/dev/null; then
     rm -rf "$tmp"; return 0
   fi
-  if release_lookup "$tmp" "$(parse_period "$(cfg_get sync.fetchTimeout)")" "$(cfg_get sync.fetchTimeout)"; then
-    latest=0.0.0
-    for v in $(cat "$tmp/tags"); do
-      if version_gt "$v" "$latest"; then latest=$v; fi
-    done
+  if release_lookup "$tmp" "$(cfg_get sync.fetchTimeout)"; then
+    latest=$(releases_newer 0.0.0 < "$tmp/tags" | sed -n 1p)
     git config -f "$GS_STATE" update.latest "$latest" 2>/dev/null
     log_msg INFO "update check: latest release $latest"
     update_notify
@@ -2294,11 +2302,33 @@ update_available() {
   local latest
   latest=$(git config -f "$GS_STATE" update.latest 2>/dev/null) || return 1
   case "$latest" in [0-9]*.[0-9]*.[0-9]*) ;; *) return 1 ;; esac
-  version_gt "$latest" "$GS_VERSION" && echo "$latest"
+  latest=$(printf '%s\n' "$latest" | releases_newer "$GS_VERSION")
+  [ -n "$latest" ] && echo "$latest"
+}
+
+# update_line: prints the "Update available" line of status; rc 1 when none.
+update_line() {
+  local v
+  v=$(update_available) || return 1
+  echo "Update available: $v (run 'git-sync update')"
+}
+
+# update_interrupted: INT/TERM handler of `update`: reaps the lookup (and its
+# timeout sleeper), removes the temp dir.
+update_interrupted() {
+  fetch_abort
+  rm -rf "$UPD_TMP"
+  exit 1
+}
+
+# is_clone DIR: DIR holds a clone's git-sync (install.sh and the completion
+# beside it, in a git working tree), as opposed to an installed copy.
+is_clone() {
+  [ -f "$1/install.sh" ] && [ -f "$1/git-sync-completion.sh" ] && [ -e "$1/.git" ]
 }
 
 cmd_update() {
-  local yes=0 self dir secs limit tmp tags newer latest v ans
+  local yes=0 self dir limit tmp newer latest v ans secs
   args_expand update "$@"
   eval "set -- $GS_ARGS"
   while [ $# -gt 0 ]; do
@@ -2312,26 +2342,23 @@ cmd_update() {
   [ $# -eq 0 ] || usage_die update "too many arguments"
   self=$(self_path) || die "cannot resolve own path"
   dir=$(dirname "$self")
-  [ ! -e "$dir/install.sh" ] ||
+  ! is_clone "$dir" ||
     die "this copy runs from a clone; run 'git pull' and 'sh install.sh' there instead."
   limit=$(cfg_get sync.fetchTimeout)
   secs=$(parse_period "$limit")
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/git-sync-update.XXXXXX") || die "cannot create a temp dir"
   UPD_TMP=$tmp
   trap 'rm -rf "$UPD_TMP"' EXIT
-  trap 'exit 1' HUP INT TERM
-  release_lookup "$tmp" "$secs" "$limit" || update_fail "$REL_ERR"
-  tags=$(cat "$tmp/tags")
-  # releases newer than the running version, newest first
-  newer=$(printf '%s\n' "$tags" | awk -F. -v cur="$GS_VERSION" '
-    BEGIN { split(cur, c, "."); k = c[1] * 1e12 + c[2] * 1e6 + c[3] }
-    $1 * 1e12 + $2 * 1e6 + $3 > k { printf "%.0f %s\n", $1 * 1e12 + $2 * 1e6 + $3, $0 }' | sort -rn | awk '{print $2}')
+  GS_SIG_HANDLER=update_interrupted
+  trap 'on_signal' INT TERM
+  release_lookup "$tmp" "$limit" || update_lookup_fail "$REL_ERR"
+  newer=$(releases_newer "$GS_VERSION" < "$tmp/tags")
   if [ -z "$newer" ]; then
     echo "git-sync $GS_VERSION is up to date."
     return 0
   fi
   latest=$(printf '%s\n' "$newer" | sed -n 1p)
-  update_get "$(release_url "v$latest" CHANGELOG.md)" "$tmp/CHANGELOG.md" "$secs"
+  update_download "$latest" "$(release_url "v$latest" CHANGELOG.md)" "$tmp/CHANGELOG.md" "$secs"
   echo "git-sync $latest is available (you have $GS_VERSION)."
   for v in $newer; do
     echo
@@ -2347,12 +2374,12 @@ cmd_update() {
         *) echo "Update cancelled. Nothing was changed."; return 0 ;;
       esac
     else
-      echo "Run 'git-sync update --yes' to install it."
+      echo "Run 'git-sync update --yes' to update."
       return 0
     fi
   fi
-  update_get "$(release_url "v$latest" install.sh)" "$tmp/install.sh" "$secs"
-  update_get "$(release_url "v$latest" archive.tar.gz)" "$tmp/archive.tar.gz" "$secs"
+  update_download "$latest" "$(release_url "v$latest" install.sh)" "$tmp/install.sh" "$secs"
+  update_download "$latest" "$(release_url "v$latest" archive.tar.gz)" "$tmp/archive.tar.gz" "$secs"
   # install.sh reads from stdin, so it runs as the one-liner: it replaces the
   # copy that ran and reloads a loaded agent onto it.
   GIT_SYNC_REF="v$latest" GIT_SYNC_ARCHIVE_URL="file://$tmp/archive.tar.gz" PREFIX=$dir sh < "$tmp/install.sh"

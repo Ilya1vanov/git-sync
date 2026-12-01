@@ -61,7 +61,7 @@ main() {
     echo "Set up git-sync $new in $bin and $hints"
   elif [ "$old" = "$new" ]; then
     echo "git-sync ${new%% *} is up to date (reinstalled)"
-  elif [ "$mode" = oneliner ] && case "${GIT_SYNC_REF:-}" in ''|v[0-9]*) true ;; *) false ;; esac; then
+  elif [ "$mode" = oneliner ] && is_release_ref "${GIT_SYNC_REF:-}" && is_newer "$new" "$old"; then
     echo "git-sync updated $old → $new"
   else
     echo "git-sync changed $old → $new"
@@ -84,6 +84,20 @@ main() {
   echo "Optional completion: add this line to ~/.bashrc, or to ~/.zshrc after compinit:"
   echo "  [ -f \"$hints\" ] && . \"$hints\""
   echo "Next: run 'git-sync install' inside a repo, then 'git-sync start'."
+}
+
+# is_release_ref REF: REF is a release tag vN.N.N.
+is_release_ref() {
+  printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+}
+
+# is_newer A B: A and B are versions N.N.N and A is the newer one.
+is_newer() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    if (a !~ /^[0-9]+\.[0-9]+\.[0-9]+$/ || b !~ /^[0-9]+\.[0-9]+\.[0-9]+$/) exit 1
+    split(a, x, "."); split(b, y, ".")
+    for (i = 1; i <= 3; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 }
+    exit 1 }'
 }
 
 die() { echo "install.sh: $*" >&2; exit 1; }
