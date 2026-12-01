@@ -43,7 +43,7 @@ version_string() { echo "$GS_VERSION"; }
 # ---- config ----
 cfg_known() {
   case "$1" in
-    sync.period|sync.repo|sync.root|sync.exclude|sync.mode|sync.branches|sync.ffCheckedOut|sync.fetchTimeout|sync.jobs|sync.jitter|sync.disableOfflineCheck|log.maxSize|notify.enabled|notify.events) return 0 ;;
+    sync.period|sync.repo|sync.root|sync.exclude|sync.mode|sync.branches|sync.ffCheckedOut|sync.fetchTimeout|sync.jobs|sync.jitter|sync.disableOfflineCheck|log.maxSize|notify.enabled|notify.events|update.check) return 0 ;;
   esac
   return 1
 }
@@ -61,6 +61,7 @@ cfg_default() {
     log.maxSize) echo 3M ;;
     notify.enabled) echo false ;;
     notify.events) echo blocked ;;
+    update.check) echo true ;;
     *) return 1 ;;
   esac
 }
@@ -187,7 +188,7 @@ validate_value() {
         fi
       done
       set +f ;;
-    sync.ffCheckedOut|sync.disableOfflineCheck|notify.enabled)
+    sync.ffCheckedOut|sync.disableOfflineCheck|notify.enabled|update.check)
       case "$v" in
         true|false) ;;
         *) echo "git-sync: $key must be true or false" >&2; return 1 ;;
@@ -1840,6 +1841,7 @@ EOF
   fi
   log_msg INFO "run end: $ok ok, $blocked blocked, $failed failed"
   if command -v notify_run_end >/dev/null 2>&1; then notify_run_end "$ok" "$blocked" "$failed"; fi
+  [ "$GS_JOB" != 1 ] || update_check
   return "$rc"
 }
 
@@ -1865,7 +1867,7 @@ cmd_config() {
 
   if [ "$nargs" -eq 0 ]; then
     [ "$unset" -eq 0 ] || usage_die config "--unset requires a key"
-    for k in sync.period sync.mode sync.branches sync.ffCheckedOut sync.fetchTimeout sync.jobs sync.jitter sync.disableOfflineCheck log.maxSize notify.enabled notify.events; do
+    for k in sync.period sync.mode sync.branches sync.ffCheckedOut sync.fetchTimeout sync.jobs sync.jitter sync.disableOfflineCheck log.maxSize notify.enabled notify.events update.check; do
       v=$(cfg_get "$k" "$repo")
       src=$(cfg_source "$k" "$repo")
       if [ "$src" = default ] && [ "$k" = sync.branches ]; then
@@ -2143,6 +2145,7 @@ cmd_status() {
     echo "Notifications: disabled"
   fi
   if span=$(offline_span); then echo "Offline:       $span"; fi
+  if span=$(update_available); then echo "Update available: $span (run 'git-sync update')"; fi
   if [ -z "$(list_repos)" ]; then
     echo "No repos."
     return 0
@@ -2164,6 +2167,7 @@ status_warnings() {
   local span
   if ! agent_loaded; then echo "agent not loaded"; fi
   if span=$(offline_span); then echo "offline: $span"; fi
+  if span=$(update_available); then echo "Update available: $span (run 'git-sync update')"; fi
 }
 
 # status_local [PATH]: the report for the repo containing PATH (default: the
@@ -2221,6 +2225,65 @@ update_get() {
   curl -fsSL --max-time "$3" "$1" -o "$2" 2>/dev/null || update_fail "cannot download $1"
 }
 
+# release_lookup TMPDIR SECS LIMIT: the release versions (X.Y.Z, one per line) of the
+# release repo into TMPDIR/tags, through the stall-proof fetch environment. On
+# failure rc 1 and the reason in REL_ERR.
+release_lookup() {
+  REL_ERR=
+  git_env_for /
+  fetch_bounded "" "" "$2" "$1" "${GIT_SYNC_RELEASES_URL:-https://github.com/Ilya1vanov/git-sync}"
+  if [ -e "$1/timeout" ]; then
+    REL_ERR="timed out after $3"; return 1
+  elif [ -s "$1/err" ] && ! grep -q 'refs/tags/' "$1/out"; then
+    REL_ERR=$(first_line "$(cat "$1/err")"); return 1
+  fi
+  sed -n 's|^[0-9a-f]*[[:space:]]*refs/tags/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' "$1/out" > "$1/tags"
+  [ -s "$1/tags" ] || { REL_ERR="no releases found"; return 1; }
+}
+
+# version_gt A B: rc 0 if release version A is newer than B.
+version_gt() {
+  awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, "."); split(b, y, ".")
+    exit !(x[1] * 1e12 + x[2] * 1e6 + x[3] > y[1] * 1e12 + y[2] * 1e6 + y[3]) }'
+}
+
+# update_check: the Update check, at most once per 24h (state: update.checkedAt in
+# epoch seconds, update.latest). Silent; a failed lookup keeps the cached latest
+# and is retried after 24h.
+update_check() {
+  local at nowt tmp latest v
+  [ "$(cfg_get update.check)" = true ] || return 0
+  nowt=$(date +%s)
+  at=$(git config -f "$GS_STATE" update.checkedAt 2>/dev/null) || at=
+  case "$at" in
+    ''|*[!0-9]*) ;;
+    *) [ $((nowt - at)) -ge 86400 ] || [ "$at" -gt "$nowt" ] || return 0 ;;
+  esac
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/git-sync-check.XXXXXX" 2>/dev/null) || return 0
+  if ! git config -f "$GS_STATE" update.checkedAt "$nowt" 2>/dev/null; then
+    rm -rf "$tmp"; return 0
+  fi
+  if release_lookup "$tmp" "$(parse_period "$(cfg_get sync.fetchTimeout)")" "$(cfg_get sync.fetchTimeout)"; then
+    latest=0.0.0
+    for v in $(cat "$tmp/tags"); do
+      if version_gt "$v" "$latest"; then latest=$v; fi
+    done
+    git config -f "$GS_STATE" update.latest "$latest" 2>/dev/null
+    log_msg INFO "update check: latest release $latest"
+  else
+    log_msg INFO "update check failed: $REL_ERR"
+  fi
+  rm -rf "$tmp"
+}
+
+# update_available: prints the cached latest release if newer than the running one.
+update_available() {
+  local latest
+  latest=$(git config -f "$GS_STATE" update.latest 2>/dev/null) || return 1
+  case "$latest" in [0-9]*.[0-9]*.[0-9]*) ;; *) return 1 ;; esac
+  version_gt "$latest" "$GS_VERSION" && echo "$latest"
+}
+
 cmd_update() {
   local yes=0 self dir secs limit tmp tags newer latest v ans
   args_expand update "$@"
@@ -2244,15 +2307,8 @@ cmd_update() {
   UPD_TMP=$tmp
   trap 'rm -rf "$UPD_TMP"' EXIT
   trap 'exit 1' HUP INT TERM
-  git_env_for /
-  fetch_bounded "" "" "$secs" "$tmp" "${GIT_SYNC_RELEASES_URL:-https://github.com/Ilya1vanov/git-sync}"
-  if [ -e "$tmp/timeout" ]; then
-    update_fail "timed out after $limit"
-  elif [ -s "$tmp/err" ] && ! grep -q 'refs/tags/' "$tmp/out"; then
-    update_fail "$(first_line "$(cat "$tmp/err")")"
-  fi
-  tags=$(sed -n 's|^[0-9a-f]*[[:space:]]*refs/tags/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' "$tmp/out")
-  [ -n "$tags" ] || update_fail "no releases found"
+  release_lookup "$tmp" "$secs" "$limit" || update_fail "$REL_ERR"
+  tags=$(cat "$tmp/tags")
   # releases newer than the running version, newest first
   newer=$(printf '%s\n' "$tags" | awk -F. -v cur="$GS_VERSION" '
     BEGIN { split(cur, c, "."); k = c[1] * 1e12 + c[2] * 1e6 + c[3] }

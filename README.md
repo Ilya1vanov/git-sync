@@ -56,6 +56,23 @@ as fetches, bounded by `sync.fetchTimeout`) and picks the highest `vX.Y.Z`:
 
 A branch install (see below) is moved to the latest release once it is newer.
 
+### Update check
+
+A job run looks up the latest release the same way `update` does, at most once
+per 24 h and after its repos are done, so it never delays syncing. It is
+skipped on an offline skip and never changes the run's exit code; a failed
+lookup is silent (logged only) and retried at the first job run after 24 h.
+The result (check time, latest version) is kept in `~/.git-sync/state`.
+Manual runs never look up. `git-sync status` shows
+`Update available: A.B.C (run 'git-sync update')` from that cached result only
+(no network) when it is newer than the running version.
+
+**Privacy:** this is the one network call git-sync makes besides fetching your
+remotes: a `git ls-remote --tags` of the git-sync GitHub repository, which
+sends nothing about you or your repos. `git-sync config --global update.check
+false` stops all automatic lookups; `update` is then the only time git-sync
+contacts GitHub on its own.
+
 Re-running the setup line also updates. It prints `git-sync updated <old> → <new>`, or
 `git-sync <version> is up to date (reinstalled)` when nothing changed (the
 files are still rewritten, which repairs a deleted completion file). A loaded
@@ -138,6 +155,7 @@ Resolution order: per-repo value, then global value, then default. Inspect with
 | `log.maxSize` | no | `3M` | number with optional `K`/`M`/`G`, bytes if no unit |
 | `notify.enabled` | no | `false` | `true`, `false` |
 | `notify.events` | no | `blocked` | non-empty subset of `finished blocked` |
+| `update.check` | no | `true` | `true`, `false` (`false`: job runs never look up the latest release) |
 | `sync.root` | no | unset | read-only: watched roots (managed by `install -w`/`uninstall -w`) |
 | `sync.exclude` | no | unset | read-only: excluded repos (managed by `uninstall`/`install`) |
 
@@ -397,7 +415,8 @@ For the first and third states (in the sync list, pending watch install) the
 report ends with warnings when the shown status may be stale: `agent not
 loaded` if the launchd agent is not loaded, and `offline: skipped since <first
 skip> (last <latest skip>)` during an offline streak (same values as the
-`Offline:` line of `status --all`). Excluded and not-installed repos show
+`Offline:` line of `status --all`) and `Update available: <version> (run
+'git-sync update')` when the cached update check found a newer release. Excluded and not-installed repos show
 neither.
 
 Pending watch install is decided by the parent-directory check only, a cheap
@@ -414,6 +433,11 @@ Offline:       skipped since <first skip> (last <latest skip>)
 The line disappears after the next completed (not interrupted) run that finds
 a default route, or, when no check is made, in which a repo ends `ok` or
 `blocked`.
+
+When the cached update check found a release newer than the running version,
+`status --all` shows `Update available: A.B.C (run 'git-sync update')` after
+the `Notifications:` (and `Offline:`) line, with no network access. It is gone
+after updating.
 
 Files under `~/.git-sync` (override with `GIT_SYNC_HOME`). There is no setup
 step: the folder is created on first use by a command that writes there

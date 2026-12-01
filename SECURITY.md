@@ -21,6 +21,11 @@ git-sync runs as you, with your credentials. It does not sandbox git.
   download `install.sh`, read it, then run it with `sh < install.sh` (it
   still downloads the archive of the ref), or set up from a clone you have
   read with `sh install.sh`.
+- **The update check makes one extra network call.** Job runs look up the
+  latest release once a day with `git ls-remote --tags` on the git-sync
+  GitHub repository (the same call `git-sync update` makes) and cache the
+  result in `~/.git-sync/state`. It sends nothing about you or your repos.
+  `git-sync config --global update.check false` turns it off.
 - **Repo config is trusted.** Every git command git-sync runs in a repo reads
   that repo's config, including `core.sshCommand`, credential helpers and
   hooks (a fast-forward of a checked-out branch runs `post-merge`). Anyone who

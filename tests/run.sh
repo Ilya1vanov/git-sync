@@ -2505,6 +2505,72 @@ test_update_declined_changes_nothing() {
   assert_eq "$(upd --version)" "git-sync 0.1.0"
 }
 
+# --- update check ---
+# ucheck_setup VERSION...: releases as for update, one installed repo, jitter 0.
+ucheck_setup() {
+  make_updates "$@" && make_repos && gs install "$WORK" >/dev/null &&
+  git config -f "$GIT_SYNC_HOME/config" sync.jitter 0
+}
+# ustate KEY: a value of the update check in the state file.
+ustate() { git config -f "$GIT_SYNC_HOME/state" "update.$1"; }
+# add_release VERSION: another release tag in the local release repo.
+add_release() {
+  git -C "$T/relwork" tag -a "v$1" -m "v$1" && git -C "$T/relwork" push -q "$T/releases.git" --tags
+}
+# age_check: makes the last update check older than 24h.
+age_check() {
+  git config -f "$GIT_SYNC_HOME/state" update.checkedAt $(( $(date +%s) - 86400 - 60 ))
+}
+test_update_check_runs_in_job_runs_once_per_24h() {
+  ucheck_setup 0.2.0 && upd sync --all --job >/dev/null &&
+  assert_eq "$(ustate latest)" 0.2.0 &&
+  add_release 0.3.0 && upd sync --all --job >/dev/null &&
+  assert_eq "$(ustate latest)" 0.2.0 &&
+  age_check && upd sync --all --job >/dev/null &&
+  assert_eq "$(ustate latest)" 0.3.0
+}
+test_update_check_skipped_in_manual_runs() {
+  ucheck_setup 0.2.0 && upd sync --all >/dev/null && upd sync "$WORK" >/dev/null &&
+  assert_eq "$(ustate latest)" ""
+}
+test_update_check_skipped_on_offline_skip() {
+  ucheck_setup 0.2.0 && : > "$STUB_DIR/offline" &&
+  upd sync --all --job >/dev/null && assert_eq "$(ustate latest)" ""
+}
+test_update_check_failure_is_silent_and_retried_after_24h() {
+  ucheck_setup 0.2.0 && upd sync --all --job >/dev/null && age_check &&
+  out=$(GIT_SYNC_RELEASES_URL="$T/missing.git" "$T/b in/git-sync" sync --all --job 2>&1); rc=$?
+  assert_eq "$rc" 0 && assert_eq "$out" "" &&
+  assert_eq "$(ustate latest)" 0.2.0 &&
+  [ "$(ustate checkedAt)" -gt $(( $(date +%s) - 600 )) ] &&
+  add_release 0.3.0 && upd sync --all --job >/dev/null &&
+  assert_eq "$(ustate latest)" 0.2.0 &&
+  age_check && upd sync --all --job >/dev/null && assert_eq "$(ustate latest)" 0.3.0
+}
+test_update_check_false_stops_lookups() {
+  ucheck_setup 0.2.0 && assert_eq "$(gs config update.check)" true &&
+  gs config --global update.check false >/dev/null &&
+  upd sync --all --job >/dev/null && assert_eq "$(ustate latest)" ""
+}
+test_update_check_is_global_only() {
+  ucheck_setup 0.2.0 && (cd "$WORK" && gs config update.check false) >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 2 && assert_contains "$(cat "$T/err")" "update.check is global-only" &&
+  gs config --global update.check maybe >/dev/null 2>&1; assert_eq $? 2
+}
+test_update_check_completion_offers_key() {
+  assert_contains "$(hints config)" "update.check" &&
+  assert_contains "$(hints config update.check)" "false"
+}
+test_status_shows_update_available_from_cache_only() {
+  ucheck_setup 0.2.0 && assert_not_contains "$(upd status --all)" "Update available" &&
+  upd sync --all --job >/dev/null &&
+  out=$(GIT_SYNC_RELEASES_URL="$T/missing.git" upd status --all) &&
+  assert_contains "$out" "Update available: 0.2.0 (run 'git-sync update')" &&
+  assert_contains "$(cd "$WORK" && upd status)" "Update available: 0.2.0 (run 'git-sync update')" &&
+  upd update -y </dev/null >/dev/null &&
+  assert_not_contains "$(upd status --all)" "Update available"
+}
+
 # --- release.sh ---
 # make_release: a bare $T/rel-origin.git and a clone $T/rel on develop (main at the
 # same commit, both pushed) holding a stub git-sync at GS_VERSION 0.3.1, a changelog

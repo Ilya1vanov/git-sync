@@ -90,6 +90,7 @@ __git_sync_keys() {
   __git_sync_hint log.maxSize "Log rotation size (global)"
   __git_sync_hint notify.enabled "Send notifications (global)"
   __git_sync_hint notify.events "Events that notify (global)"
+  __git_sync_hint update.check "Look up the latest release daily in job runs (global)"
 }
 
 # __git_sync_values KEY: value candidates, or an @msg hint for free-form values.
@@ -99,7 +100,7 @@ __git_sync_values() {
       __git_sync_hint maintain-only "Only housekeeping"
       __git_sync_hint maintain-and-fetch "Fetch all remotes, then housekeeping"
       __git_sync_hint fast-forward "Fetch, fast-forward selected branches, housekeeping" ;;
-    sync.ffCheckedOut|sync.disableOfflineCheck|notify.enabled)
+    sync.ffCheckedOut|sync.disableOfflineCheck|notify.enabled|update.check)
       __git_sync_hint true "Enable"
       __git_sync_hint false "Disable" ;;
     notify.events)
