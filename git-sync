@@ -26,9 +26,16 @@ GS_JOB=0
 
 # ---- util ----
 die() { echo "git-sync: $*" >&2; exit 1; }
+# usage_die CMD PROBLEM: the one usage-error path (exit 2). An empty CMD is an
+# error outside any command (unknown command).
 usage_die() {
-  echo "git-sync: $*" >&2
-  echo "Run 'git-sync help' for usage." >&2
+  if [ -n "$1" ]; then
+    echo "git-sync $1: $2" >&2
+    echo "Run 'git-sync $1 --help' for usage." >&2
+  else
+    echo "git-sync: $2" >&2
+    echo "Run 'git-sync help' for usage." >&2
+  fi
   exit 2
 }
 warn() { echo "git-sync: warning: $*" >&2; }
@@ -1154,31 +1161,197 @@ notify_run_end() {
 }
 
 # ---- commands ----
+# sh_quote STR: STR single-quoted for eval.
+sh_quote() {
+  local s=$1 out=
+  while :; do
+    case "$s" in
+      *\'*) out="$out${s%%\'*}'\\''"; s=${s#*\'} ;;
+      *) break ;;
+    esac
+  done
+  printf "'%s%s'" "$out" "$s"
+}
+
+# args_expand CMD ARG...: the one argument routine of all commands. Sets
+# GS_ARGS so that `eval "set -- $GS_ARGS"` leaves the flags (combined short
+# flags split: -vl -> -v -l), then `--`, then the positional arguments. `--`
+# ends option parsing; -h/--help anywhere before it shows CMD's help, exit 0.
+args_expand() {
+  local cmd=$1 flags= pos= a rest c help=0 dd=0
+  shift
+  for a in "$@"; do
+    if [ "$dd" = 1 ]; then
+      pos="$pos $(sh_quote "$a")"
+      continue
+    fi
+    case "$a" in
+      --) dd=1 ;;
+      -h|--help) help=1 ;;
+      --*) flags="$flags $(sh_quote "$a")" ;;
+      -?*)
+        rest=${a#-}
+        while [ -n "$rest" ]; do
+          c=${rest%"${rest#?}"}
+          rest=${rest#?}
+          [ "$c" != h ] || help=1
+          flags="$flags $(sh_quote "-$c")"
+        done ;;
+      *) pos="$pos $(sh_quote "$a")" ;;
+    esac
+  done
+  if [ "$help" = 1 ]; then
+    help_cmd "$cmd"
+    exit 0
+  fi
+  GS_ARGS="$flags -- $pos"
+}
+
 cmd_help() {
+  local topic
+  args_expand help "$@"
+  eval "set -- $GS_ARGS"
+  [ "$1" = -- ] || usage_die help "unknown option: $1"
+  shift
+  [ $# -le 1 ] || usage_die help "too many arguments"
+  topic=${1:-}
+  if [ -n "$topic" ]; then help_cmd "$topic"; else help_top; fi
+}
+
+help_top() {
   cat <<'EOF'
 Usage: git-sync <command> [args]
 
 Commands:
-  install [<path>]             Add a repo (default: current) to the sync list
-  install -r <dir>             Add every repo directly inside <dir> (depth 1)
-  install -r <dir> --watch     Same, and add new clones in <dir> at every sync --all
-  uninstall [<path>]           Remove a repo from the sync list
-  uninstall -r <dir> --watch   Stop watching <dir>; its repos stay installed
-  list [--watch]               List synced repos, watched roots and exclusions
-                               (--watch: only the watched roots, one per line)
-  status [<path>]              Show the sync status of the current (or given) repo
-  status --all [--verbose] [--list-order]
-                               Show agent state and per-repo sync status of all repos
-  start                        Install and load the launchd agent
-  stop                         Unload and remove the launchd agent
-  config [--global] [--force] [--unset] [<key> [<value>]]
-                               Show or change configuration
-  sync [<path> | --all]        Sync the current (or given) repo, or all listed repos
-  notifications [enable|disable]
-                               Show or toggle notifications
-  --version                    Show the installed commit and its date
-  help                         Show this help
+  install        Add a repo, or every repo in a folder, to the sync list
+  uninstall      Remove a repo from the sync list, or stop watching a folder
+  list           List synced repos, watched roots and exclusions
+  status         Show the sync status of one repo or of all repos
+  start          Load the launchd agent
+  stop           Unload the launchd agent
+  config         Show or change configuration
+  sync           Sync one repo or all listed repos
+  notifications  Show or toggle notifications
+  help           Show this help, or the help of a command
+
+--version shows the installed commit and its date.
+Run 'git-sync <command> --help' for its options.
 EOF
+}
+
+# help_cmd CMD: the usage block of CMD (the hidden __sync-one has none).
+# Synopsis lines (from "Usage:" to the blank line) are guarded against the
+# README usage block by a test.
+help_cmd() {
+  case "$1" in
+    install) cat <<'EOF'
+Usage: git-sync install [<path>]
+       git-sync install -r <dir> [--watch]
+
+Add a repo (default: the current one) to the sync list.
+
+Options:
+  -r         Add every repo directly inside <dir> (depth 1)
+  --watch    With -r: also add new clones in <dir> at every sync --all
+  -h, --help Show this help
+EOF
+    ;;
+    uninstall) cat <<'EOF'
+Usage: git-sync uninstall [<path>]
+       git-sync uninstall -r <dir> --watch
+
+Remove a repo (default: the current one) from the sync list.
+
+Options:
+  -r         Act on the folder <dir>
+  --watch    With -r: stop watching <dir>; its repos stay installed
+  -h, --help Show this help
+EOF
+    ;;
+    list) cat <<'EOF'
+Usage: git-sync list [--watch]
+
+List synced repos, watched roots and exclusions.
+
+Options:
+  --watch    Only the watched roots, one per line
+  -h, --help Show this help
+EOF
+    ;;
+    status) cat <<'EOF'
+Usage: git-sync status [<path>]
+       git-sync status --all [--verbose] [--list-order]
+
+Show the sync status of a repo (default: the current one), or the agent state
+and the sync status of all repos.
+
+Options:
+  --all            All repos and the agent state
+  -v, --verbose    With --all: more detail per repo
+  -l, --list-order With --all: list repos in sync-list order
+  -h, --help       Show this help
+EOF
+    ;;
+    start) cat <<'EOF'
+Usage: git-sync start
+
+Load the launchd agent that runs sync --all periodically.
+
+Options:
+  -h, --help Show this help
+EOF
+    ;;
+    stop) cat <<'EOF'
+Usage: git-sync stop
+
+Unload and remove the launchd agent.
+
+Options:
+  -h, --help Show this help
+EOF
+    ;;
+    config) cat <<'EOF'
+Usage: git-sync config [--global] [--force] [--unset] [<key> [<value>]]
+
+Show or change configuration.
+
+Options:
+  --global   Use the global config instead of the repo's
+  --force    Allow setting a key git-sync does not know
+  --unset    Remove <key>
+  -h, --help Show this help
+EOF
+    ;;
+    sync) cat <<'EOF'
+Usage: git-sync sync [<path> | --all]
+
+Sync the current (or given) repo, or all listed repos.
+
+Options:
+  --all      Sync every listed repo
+  -h, --help Show this help
+EOF
+    ;;
+    notifications) cat <<'EOF'
+Usage: git-sync notifications [enable|disable]
+
+Show or toggle notifications.
+
+Options:
+  -h, --help Show this help
+EOF
+    ;;
+    help) cat <<'EOF'
+Usage: git-sync help [<command>]
+
+Show the list of commands, or the help of one command.
+
+Options:
+  -h, --help Show this help
+EOF
+    ;;
+    *) usage_die "" "unknown command: $1" ;;
+  esac
 }
 
 # init_home: create GS_HOME and its status dir, private to the user (logs and
@@ -1190,9 +1363,23 @@ init_home() {
 }
 
 cmd_install() {
-  if [ "${1:-}" = "-r" ]; then
+  local root=0 watch=0
+  args_expand install "$@"
+  eval "set -- $GS_ARGS"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) shift; break ;;
+      -r) root=1 ;;
+      --watch) watch=1 ;;
+      *) usage_die install "unknown option: $1" ;;
+    esac
     shift
-    install_root "$@"
+  done
+  [ $# -le 1 ] || usage_die install "too many arguments"
+  [ "$watch" = 0 ] || [ "$root" = 1 ] || usage_die install "--watch needs -r"
+  if [ "$root" = 1 ]; then
+    [ $# -eq 1 ] || usage_die install "-r needs <dir>"
+    install_root "$1" "$watch"
     return
   fi
   local target=${1:-.} repo
@@ -1225,34 +1412,16 @@ install_unexclude() {
   log_msg INFO "install: $1 no longer excluded"
 }
 
-# parse_root_args USAGE ARG...: sets ROOT_DIR and ROOT_WATCH from "<dir> [--watch]"
-# (--watch may come first).
-parse_root_args() {
-  local usage=$1
-  shift
-  ROOT_DIR= ROOT_WATCH=0
-  while [ $# -gt 0 ]; do
-    case "$1" in
-      --watch) ROOT_WATCH=1 ;;
-      -*) usage_die "$usage" ;;
-      *) [ -z "$ROOT_DIR" ] || usage_die "$usage"; ROOT_DIR=$1 ;;
-    esac
-    shift
-  done
-  [ -n "$ROOT_DIR" ] || usage_die "$usage"
-}
-
-# install_root <dir> [--watch]: install the children of <dir>; with --watch,
-# also add <dir> to the watched roots.
+# install_root DIR WATCH: install the children of DIR; with WATCH=1, also add
+# DIR to the watched roots.
 install_root() {
-  local dir rc=0
-  parse_root_args "usage: git-sync install -r <dir> [--watch]" "$@"
-  [ -d "$ROOT_DIR" ] || die "not a directory: $ROOT_DIR"
-  if [ "$ROOT_WATCH" = 0 ]; then
-    install_children "$ROOT_DIR"
+  local dir rc=0 root_dir=$1 watch=$2
+  [ -d "$root_dir" ] || die "not a directory: $root_dir"
+  if [ "$watch" = 0 ]; then
+    install_children "$root_dir"
     return
   fi
-  dir=$(cd -P "$ROOT_DIR" && pwd) || die "cannot read $ROOT_DIR"
+  dir=$(cd -P "$root_dir" && pwd) || die "cannot read $root_dir"
   # Also on an already-watched root, so a fresh clone is picked up right away.
   install_children "$dir" 1 || rc=$?
   if root_watched "$dir"; then
@@ -1395,13 +1564,11 @@ EOF
   done
 }
 
-# uninstall_root <dir> --watch: stop watching <dir>; its repos and exclusions stay.
+# uninstall_root DIR: stop watching DIR; its repos and exclusions stay.
 uninstall_root() {
   local dir
-  parse_root_args "usage: git-sync uninstall -r <dir> --watch" "$@"
-  [ "$ROOT_WATCH" = 1 ] || usage_die "usage: git-sync uninstall -r <dir> --watch"
   # The root may be gone already: canon_path then resolves only its parent.
-  dir=$(canon_path "$ROOT_DIR")
+  dir=$(canon_path "$1")
   root_watched "$dir" || die "not a watched root: $dir"
   git config -f "$GS_CONFIG" --fixed-value --unset-all sync.root "$dir" || die "cannot write $GS_CONFIG"
   log_msg INFO "unwatch: $dir"
@@ -1409,9 +1576,23 @@ uninstall_root() {
 }
 
 cmd_uninstall() {
-  if [ "${1:-}" = "-r" ]; then
+  local root=0 watch=0
+  args_expand uninstall "$@"
+  eval "set -- $GS_ARGS"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) shift; break ;;
+      -r) root=1 ;;
+      --watch) watch=1 ;;
+      *) usage_die uninstall "unknown option: $1" ;;
+    esac
     shift
-    uninstall_root "$@"
+  done
+  [ $# -le 1 ] || usage_die uninstall "too many arguments"
+  if [ "$root" = 1 ] || [ "$watch" = 1 ]; then
+    [ "$root" = 1 ] && [ "$watch" = 1 ] || usage_die uninstall "-r needs --watch (and --watch needs -r)"
+    [ $# -eq 1 ] || usage_die uninstall "-r needs <dir>"
+    uninstall_root "$1"
     return
   fi
   local target=${1:-.} repo root=
@@ -1441,14 +1622,22 @@ cmd_uninstall() {
 }
 
 cmd_list() {
-  case "${1:-}" in
-    "") ;;
-    --watch)
-      [ $# -eq 1 ] || usage_die "usage: git-sync list [--watch]"
-      list_roots
-      return 0 ;;
-    *) usage_die "usage: git-sync list [--watch]" ;;
-  esac
+  local watch=0
+  args_expand list "$@"
+  eval "set -- $GS_ARGS"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) shift; break ;;
+      --watch) watch=1 ;;
+      *) usage_die list "unknown option: $1" ;;
+    esac
+    shift
+  done
+  [ $# -eq 0 ] || usage_die list "too many arguments"
+  if [ "$watch" = 1 ]; then
+    list_roots
+    return 0
+  fi
   list_repo_lines
   list_section "Watched roots:" "$(list_roots)"
   list_section "Excluded:" "$(list_excludes)"
@@ -1483,24 +1672,26 @@ list_repo_lines() {
 
 cmd_sync() {
   local all=0 repo n=0 ok=0 blocked=0 failed=0 rc=0 keys line entries listed path= runfile result hosts host count noun report online=0
+  args_expand sync "$@"
+  eval "set -- $GS_ARGS"
   while [ $# -gt 0 ]; do
     case "$1" in
+      --) shift; break ;;
       --all) all=1 ;;
       --job) GS_JOB=1 ;;
-      -*) usage_die "sync: unknown argument: $1" ;;
-      *)
-        [ -z "$path" ] || usage_die "sync: only one <path> allowed"
-        path=$1 ;;
+      *) usage_die sync "unknown option: $1" ;;
     esac
     shift
   done
-  [ "$all" = 0 ] || [ -z "$path" ] || usage_die "sync: use either --all or <path>"
+  [ $# -le 1 ] || usage_die sync "too many arguments"
+  path=${1:-}
+  [ "$all" = 0 ] || [ -z "$path" ] || usage_die sync "use either --all or <path>"
   # --all reads its entries after the watch scan, under the lock.
   if [ -n "$path" ]; then
     repo=$(resolve_repo "$path") || die "not a git repository: $path"
     entries=$repo
   elif [ "$all" = 0 ]; then
-    repo=$(resolve_repo .) || usage_die "not in a git repository; use 'git-sync sync --all'"
+    repo=$(resolve_repo .) || usage_die sync "not in a git repository; use 'git-sync sync --all'"
     entries=$repo
   fi
   log_rotate
@@ -1595,27 +1786,27 @@ EOF
 
 cmd_config() {
   local global=0 force=0 unset=0 key= val= nargs=0 repo= name target k v src
+  args_expand config "$@"
+  eval "set -- $GS_ARGS"
   while [ $# -gt 0 ]; do
     case "$1" in
+      --) shift; break ;;
       --global) global=1 ;;
       --force) force=1 ;;
       --unset) unset=1 ;;
-      -*) usage_die "unknown option: $1" ;;
-      *)
-        nargs=$((nargs + 1))
-        case $nargs in
-          1) key=$1 ;;
-          2) val=$1 ;;
-          *) usage_die "too many arguments" ;;
-        esac ;;
+      *) usage_die config "unknown option: $1" ;;
     esac
     shift
   done
+  [ $# -le 2 ] || usage_die config "too many arguments"
+  nargs=$#
+  key=${1:-}
+  val=${2:-}
 
   if [ "$global" -eq 0 ]; then repo=$(in_repo_root) || repo=; fi
 
   if [ "$nargs" -eq 0 ]; then
-    [ "$unset" -eq 0 ] || usage_die "--unset requires a key"
+    [ "$unset" -eq 0 ] || usage_die config "--unset requires a key"
     for k in sync.period sync.mode sync.branches sync.ffCheckedOut sync.fetchTimeout sync.jobs sync.jitter sync.disableOfflineCheck log.maxSize notify.enabled notify.events; do
       v=$(cfg_get "$k" "$repo")
       src=$(cfg_source "$k" "$repo")
@@ -1631,14 +1822,14 @@ cmd_config() {
   case "$key" in
     sync.repo|sync.root|sync.exclude)
       if [ "$nargs" -ge 2 ] || [ "$unset" -eq 1 ]; then
-        usage_die "$key is managed by 'git-sync install/uninstall'"
+        usage_die config "$key is managed by 'git-sync install/uninstall'"
       fi
       git config -f "$GS_CONFIG" --get-all "$key"
       return ;;
   esac
 
   if ! cfg_known "$key" && [ "$force" -eq 0 ]; then
-    usage_die "unknown key: $key"
+    usage_die config "unknown key: $key"
   fi
 
   if [ "$nargs" -eq 1 ] && [ "$unset" -eq 0 ]; then
@@ -1647,7 +1838,7 @@ cmd_config() {
     elif [ "$global" -eq 1 ]; then
       git config -f "$GS_CONFIG" --get "$key"
     else
-      [ -n "$repo" ] || usage_die "not in a git repository; use --global"
+      [ -n "$repo" ] || usage_die config "not in a git repository; use --global"
       git -C "$repo" config --get "$key"
     fi
     return $?
@@ -1661,10 +1852,10 @@ cmd_config() {
     target=global
     name=$key
   else
-    [ -n "$repo" ] || usage_die "not in a git repository; use --global"
+    [ -n "$repo" ] || usage_die config "not in a git repository; use --global"
     target=repo
     if cfg_known "$key"; then
-      name=$(cfg_repo_name "$key") || usage_die "$key is global-only; use --global"
+      name=$(cfg_repo_name "$key") || usage_die config "$key is global-only; use --global"
     else
       name=$key
     fi
@@ -1693,8 +1884,19 @@ cmd_config() {
   return 0
 }
 
+# args_none CMD ARG...: CMD takes no arguments.
+args_none() {
+  local cmd=$1
+  shift
+  args_expand "$cmd" "$@"
+  eval "set -- $GS_ARGS"
+  [ "$1" = -- ] || usage_die "$cmd" "unknown option: $1"
+  [ $# -eq 1 ] || usage_die "$cmd" "too many arguments"
+}
+
 cmd_start() {
   local period
+  args_none start "$@"
   agent_write_plist
   : > "$GS_LAUNCHD_LOG"
   $GS_LAUNCHCTL bootout "gui/$(id -u)/$GS_LABEL" >/dev/null 2>&1
@@ -1705,6 +1907,7 @@ cmd_start() {
 }
 
 cmd_stop() {
+  args_none stop "$@"
   $GS_LAUNCHCTL bootout "gui/$(id -u)/$GS_LABEL" >/dev/null 2>&1
   rm -f "$GS_PLIST"
   log_msg INFO "agent stopped"
@@ -1713,11 +1916,16 @@ cmd_stop() {
 
 cmd_notifications() {
   local val=
+  args_expand notifications "$@"
+  eval "set -- $GS_ARGS"
+  [ "$1" = -- ] || usage_die notifications "unknown option: $1"
+  shift
+  [ $# -le 1 ] || usage_die notifications "too many arguments"
   case "${1:-}" in
     "") ;;
     enable) val=true ;;
     disable) val=false ;;
-    *) usage_die "usage: git-sync notifications [enable|disable]" ;;
+    *) usage_die notifications "unknown argument: $1 (expected enable or disable)" ;;
   esac
   if [ -n "$val" ]; then
     init_home
@@ -1858,20 +2066,22 @@ AWK
 
 cmd_status() {
   local verbose=0 list_order=0 all=0 path= span
+  args_expand status "$@"
+  eval "set -- $GS_ARGS"
   while [ $# -gt 0 ]; do
     case "$1" in
+      --) shift; break ;;
       -v|--verbose) verbose=1 ;;
       -l|--list-order) list_order=1 ;;
       --all) all=1 ;;
-      -*) usage_die "unknown option for status: $1" ;;
-      *)
-        [ -z "$path" ] || usage_die "status: only one <path> allowed"
-        path=$1 ;;
+      *) usage_die status "unknown option: $1" ;;
     esac
     shift
   done
-  [ "$all" = 0 ] || [ -z "$path" ] || usage_die "status: use either --all or <path>"
-  [ "$all" = 1 ] || [ "$list_order" = 0 ] || usage_die "status: --list-order needs --all"
+  [ $# -le 1 ] || usage_die status "too many arguments"
+  path=${1:-}
+  [ "$all" = 0 ] || [ -z "$path" ] || usage_die status "use either --all or <path>"
+  [ "$all" = 1 ] || [ "$list_order" = 0 ] || usage_die status "--list-order needs --all"
   if [ "$all" = 0 ]; then
     status_local "$path"
     return 0
@@ -1914,7 +2124,7 @@ status_local() {
   if [ -n "$1" ]; then
     repo=$(resolve_repo "$1") || die "not a git repository: $1"
   else
-    repo=$(resolve_repo .) || usage_die "not in a git repository; use 'git-sync status --all'"
+    repo=$(resolve_repo .) || usage_die status "not in a git repository; use 'git-sync status --all'"
   fi
   root=$(dirname "$repo")
   if repo_listed "$repo"; then
@@ -1944,7 +2154,8 @@ case "$cmd" in
   install|start|sync) init_home ;;
 esac
 case "$cmd" in
-  help|-h|--help) cmd_help ;;
+  -h|--help) help_top ;;
+  help) [ $# -eq 0 ] || shift; cmd_help "$@" ;;
   --version) echo "git-sync $(version_string)" ;;
   install) shift; cmd_install "$@" ;;
   uninstall) shift; cmd_uninstall "$@" ;;
@@ -1956,5 +2167,5 @@ case "$cmd" in
   sync) shift; cmd_sync "$@" ;;
   __sync-one) shift; cmd___sync_one "$@" ;;
   notifications) shift; cmd_notifications "$@" ;;
-  *) usage_die "unknown command: $cmd" ;;
+  *) usage_die "" "unknown command: $cmd" ;;
 esac

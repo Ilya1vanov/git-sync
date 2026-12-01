@@ -1,7 +1,7 @@
 # git-sync
 
 git-sync keeps local clones fresh in the background on macOS. A launchd agent
-periodically fetches the remotes of the repos you register and fast-forwards
+periodically fetches the remotes of the repos you install and fast-forwards
 selected local branches, but only when that is safe. It never merges, rebases,
 resets, stashes or commits. Anything that would need judgment is recorded as a
 *blocker* and left alone.
@@ -23,8 +23,8 @@ add to `~/.zprofile`. Then add repos and start the agent:
 
 ```sh
 cd /path/to/repo
-git-sync install       # register the repo (repeat per repo)
-git-sync install -r ~/projects   # or: register every repo directly inside a folder
+git-sync install       # install the repo (repeat per repo)
+git-sync install -r ~/projects   # or: install every repo directly inside a folder
 git-sync install -r ~/projects --watch   # ...and future clones there too (see Watched roots)
 git-sync start         # write the LaunchAgent and load it
 ```
@@ -65,7 +65,7 @@ to your shell's rc file. Enabling it is up to you; rc files are never edited.
 [ -f ~/.local/share/git-sync/git-sync-completion.sh ] && . ~/.local/share/git-sync/git-sync-completion.sh
 ```
 
-Completes commands, flags, config keys and values, registered repos for
+Completes commands, flags, config keys and values, installed repos for
 `uninstall` and `sync`, and watched roots for `uninstall -r --watch`, with a short description for each. zsh shows the
 descriptions in its menu and a hint for free-form values such as
 `sync.period`. bash shows them when you press Tab twice with several
@@ -130,7 +130,7 @@ git-sync config --unset sync.mode                 # revert to the next level
 
 `sync.repo` (the repo list), `sync.root` and `sync.exclude` are managed only
 by `install`/`uninstall`; `git-sync config` prints them but refuses to set them.
-`install -r <dir>` registers each immediate subdirectory of `<dir>` that is a
+`install -r <dir>` installs each immediate subdirectory of `<dir>` that is a
 git working tree (depth 1, hidden folders skipped); linked worktrees resolve to
 their main worktree, so they are counted as already installed. Excluded repos
 (see Watched roots) are skipped and counted in the summary
@@ -183,24 +183,35 @@ Only watch folders where you clone repos you trust.
 ## Commands
 
 ```
-git-sync install [<path>] | install -r <dir> [--watch] | uninstall [<path>] | list [--watch]
+git-sync install [<path>]
+git-sync install -r <dir> [--watch]
+git-sync uninstall [<path>]
 git-sync uninstall -r <dir> --watch
-git-sync status [<path> | --all [--verbose] [--list-order]]
-git-sync start | stop
+git-sync list [--watch]
+git-sync status [<path>]
+git-sync status --all [--verbose] [--list-order]
+git-sync start
+git-sync stop
 git-sync config [--global] [--force] [--unset] [<key> [<value>]]
 git-sync sync [<path> | --all]
 git-sync notifications [enable|disable]
-git-sync help | --version
+git-sync help [<command>]
+git-sync --version
 ```
 
+`git-sync <command> --help` (or `-h`, or `git-sync help <command>`) shows one
+command's options. Short flags combine (`status -vl --all`) and `--` ends
+option parsing. Usage errors print `git-sync <command>: <problem>` on stderr
+and exit 2.
+
 - `git-sync sync` syncs the current repo, `sync <path>` the repo containing
-  `<path>`, `sync --all` every registered repo.
+  `<path>`, `sync --all` every listed repo.
   It prints one line per repo and exits 1 if any repo is not `ok`. Manual runs
   never send notifications.
 - `sync --all` (and the scheduled job) syncs up to `sync.jobs` repos at once;
   each waits a random 0–`sync.jitter` seconds first to spread network load.
   Lines are printed in finishing order. Syncing a single repo never waits.
-- A linked worktree is registered as its main worktree (with a warning).
+- A linked worktree is installed as its main worktree (with a warning).
 - Only one sync runs at a time (lock in `~/.git-sync/lock`); a concurrent run
   logs that and exits 0.
 - Offline check: after taking the lock and before touching any repo, every run
@@ -337,7 +348,7 @@ pending  never          ~/projects/new
                         note: new
 ```
 
-`pending` means the repo is registered but has not been synced yet. `new`
+`pending` means the repo is listed but has not been synced yet. `new`
 marks a repo a watched root installed less than 24 hours ago.
 
 The local report (`status` / `status <path>`) shows one of four states, first

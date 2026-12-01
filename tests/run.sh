@@ -171,9 +171,74 @@ EOF
 }
 
 # --- tests ---
+GS_COMMANDS="install uninstall list status start stop config sync notifications help"
 test_help() {
   out=$(gs help) && assert_contains "$out" "Usage: git-sync" && assert_contains "$out" "notifications" &&
-  assert_contains "$out" "install -r <dir> --watch" && assert_contains "$out" "uninstall -r <dir> --watch"
+  assert_contains "$out" "Run 'git-sync <command> --help' for its options."
+}
+test_help_top_level_one_line_per_command() {
+  out=$(gs help) && assert_eq "$(gs)" "$out" && assert_eq "$(gs -h)" "$out" && assert_eq "$(gs --help)" "$out" &&
+  assert_eq "$(printf '%s\n' "$out" | tail -n 1)" "Run 'git-sync <command> --help' for its options." &&
+  for c in $GS_COMMANDS; do
+    assert_eq "$(printf '%s\n' "$out" | grep -c "^  $c ")" 1 "line for $c" || return 1
+  done &&
+  assert_not_contains "$out" "__sync-one" && assert_not_contains "$out" "--job"
+}
+test_help_per_command_same_everywhere() {
+  for c in $GS_COMMANDS; do
+    a=$(gs "$c" -h 2>"$T/err"); rc=$?
+    assert_eq "$rc" 0 "$c -h exit" && assert_eq "$(cat "$T/err")" "" "$c -h stderr" || return 1
+    assert_contains "$a" "Usage: git-sync $c" &&
+    assert_eq "$(gs "$c" --help)" "$a" "$c --help" &&
+    assert_eq "$(gs help "$c")" "$a" "help $c" || return 1
+    assert_not_contains "$a" "--job" || return 1
+  done
+}
+test_help_wins_before_double_dash() {
+  out=$(gs status --all foo -h) || return 1
+  assert_contains "$out" "Usage: git-sync status" &&
+  out=$(gs install a b -vx --help) && assert_contains "$out" "Usage: git-sync install" &&
+  out=$(gs status -- -h 2>&1); rc=$?
+  assert_not_contains "$out" "Usage:" && assert_eq "$rc" 1 &&
+  assert_contains "$out" "-h"
+}
+test_help_unknown_command_is_usage_error() {
+  gs help bogus >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 2 && assert_contains "$(cat "$T/err")" "git-sync: unknown command: bogus" &&
+  gs help __sync-one >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 2 && gs help install status >/dev/null 2>&1; assert_eq $? 2
+}
+test_start_help_follows_glossary() {
+  out=$(gs start --help) && assert_contains "$out" "Load the launchd agent" &&
+  assert_not_contains "$out" "Install" && assert_not_contains "$(grep -v 'maintenance start/register' "$ROOT/README.md")" "register"
+}
+test_combined_short_flags() {
+  make_repos && gs install "$WORK" >/dev/null &&
+  assert_eq "$(gs status -vl --all)" "$(gs status -v -l --all)" &&
+  gs status -vx --all >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 2 && assert_eq "$(cat "$T/err")" "git-sync status: unknown option: -x
+Run 'git-sync status --help' for usage."
+}
+test_usage_errors_unified() {
+  for c in "install a b" "uninstall a b" "list x" "notifications enable x" "start foo" "stop foo" "status a b" "sync a b" "config a b c"; do
+    set -- $c
+    gs "$@" >/dev/null 2>"$T/err"; rc=$?
+    assert_eq "$rc" 2 "$c exit" &&
+    assert_eq "$(sed -n 2p "$T/err")" "Run 'git-sync $1 --help' for usage." "$c line 2" &&
+    assert_contains "$(sed -n 1p "$T/err")" "git-sync $1: " &&
+    assert_eq "$(wc -l <"$T/err" | tr -d ' ')" 2 "$c lines" || return 1
+  done
+}
+test_readme_has_every_synopsis_line() {
+  readme=$(cat "$ROOT/README.md")
+  for c in $GS_COMMANDS; do
+    gs "$c" --help | awk '/^Usage: /{sub(/^Usage: /,"");print;next} /^       /{sub(/^ +/,"");print;next} {exit}' >"$T/syn"
+    [ -s "$T/syn" ] || fail "no synopsis for $c" || return 1
+    while IFS= read -r line; do
+      assert_contains "$readme" "$line" "synopsis of $c" || return 1
+    done <"$T/syn"
+  done &&
+  assert_contains "$readme" "git-sync --version"
 }
 test_unknown_command_exit2() {
   gs bogus >/dev/null 2>"$T/err"; rc=$?
@@ -1966,7 +2031,7 @@ test_list_watch_only_roots() {
   mkdir "$T/p: q" "$T/r" && gs install -r "$T/p: q" --watch >/dev/null && gs install -r "$T/r" --watch >/dev/null &&
   assert_eq "$(gs list --watch)" "$(printf '%s\n%s' "$T/p: q" "$T/r")" &&
   { gs list --bogus 2>"$T/err"; assert_eq $? 2; } &&
-  assert_contains "$(cat "$T/err")" "usage: git-sync list [--watch]"
+  assert_contains "$(cat "$T/err")" "git-sync list: unknown option: --bogus"
 }
 test_watch_new_note_24h() {
   make_repos && gs install "$WORK" >/dev/null && mkdir "$T/p" &&
