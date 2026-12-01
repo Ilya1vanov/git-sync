@@ -535,6 +535,24 @@ test_sync_all_no_repos() {
   assert_eq "$(cat "$T/out")" "" &&
   assert_eq "$(grep -c "run end: 0 ok, 0 blocked, 0 failed" "$GIT_SYNC_HOME/git-sync.log")" 2
 }
+test_sync_all_no_repos_starts_no_worker() {
+  # A GNU-like xargs runs the command once, without arguments, on empty input.
+  mkdir "$T/gnubin" && cat > "$T/gnubin/xargs" <<'EOF' &&
+#!/bin/sh
+buf=$(mktemp) || exit 1
+cat > "$buf"
+if [ -s "$buf" ]; then exec /usr/bin/xargs "$@" < "$buf"; fi
+rm -f "$buf"
+while [ $# -gt 0 ]; do
+  case $1 in -0) shift ;; -n|-P) shift 2 ;; *) break ;; esac
+done
+exec "$@"
+EOF
+  chmod +x "$T/gnubin/xargs" || return 1
+  out=$(PATH="$T/gnubin:$PATH" "$GS" sync --all --job 2>&1); rc=$?
+  assert_eq $rc 0 && assert_eq "$out" "" &&
+  assert_not_contains "$(cat "$GIT_SYNC_HOME/agent.log" 2>/dev/null)" "parameter not set"
+}
 test_sync_invalid_repo() {
   make_repos && gs install "$WORK" >/dev/null && rm -rf "$WORK/.git" &&
   { gs sync --all >/dev/null 2>&1; assert_eq $? 1; } &&

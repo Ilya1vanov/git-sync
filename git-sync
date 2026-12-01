@@ -2050,13 +2050,16 @@ cmd_sync() {
   if [ "$all" = 1 ]; then
     # Parallel: up to sync.jobs workers, each after a random jitter delay.
     # In the background so that `wait` lets INT/TERM be handled at once.
-    sig_defer
-    printf '%s\n' "$entries" | grep . | tr '\n' '\0' |
-      xargs -0 -n 1 -P "$(cfg_get sync.jobs)" "$(self_path)" __sync-one "$GS_JOB" "$runfile" &
-    GS_XARGS_PID=$!
-    sig_resume
-    wait "$GS_XARGS_PID"
-    GS_XARGS_PID=
+    # Not at all without repos: GNU xargs would run the command once, without arguments.
+    if [ "$n" -gt 0 ]; then
+      sig_defer
+      printf '%s\n' "$entries" | grep . | tr '\n' '\0' |
+        xargs -0 -n 1 -P "$(cfg_get sync.jobs)" "$(self_path)" __sync-one "$GS_JOB" "$runfile" &
+      GS_XARGS_PID=$!
+      sig_resume
+      wait "$GS_XARGS_PID"
+      GS_XARGS_PID=
+    fi
   else
     sync_one_report "$repo" "$listed" "$runfile"
   fi
