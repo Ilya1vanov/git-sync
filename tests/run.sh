@@ -3231,18 +3231,29 @@ run_one() {
   printf '%s%s %s\n' "${out:+$out
 }" "$r" "$1"; [ "$r" = PASS ]
 }
-# capped_one TEST: run_one in its own process group with a watchdog (GS_TEST_CAP seconds),
-# so a hung test is killed and reported as FAIL instead of blocking the run.
+# kill_tree SIG PID: signal PID and all its descendants (no process groups: dash ignores
+# `set -m` without a terminal, so groups cannot be relied on).
+kill_tree() {
+  local sig=$1 all=$2 level=$2 next p
+  while [ -n "$level" ]; do
+    next=
+    for p in $level; do next="$next $(pgrep -P "$p")"; done
+    level=$(echo $next)
+    all="$all $level"
+  done
+  kill "-$sig" $all 2>/dev/null
+}
+# capped_one TEST: run_one with a watchdog (GS_TEST_CAP seconds), so a hung test is killed
+# and reported as FAIL instead of blocking the run.
 capped_one() {
   local o pid wd rc
   o=$(mktemp "${TMPDIR:-/tmp}/gs-one.XXXXXX") || return 1
-  set -m
   GS_TEST_INNER=1 sh "$0" --one "$1" >"$o" 2>&1 &
   pid=$!
-  ( sleep "$GS_TEST_CAP"; : > "$o.timeout"; kill -TERM -- "-$pid"; sleep 2; kill -KILL -- "-$pid" ) >/dev/null 2>&1 &
+  ( sleep "$GS_TEST_CAP"; : > "$o.timeout"; kill_tree TERM "$pid"; sleep 2; kill_tree KILL "$pid" ) >/dev/null 2>&1 &
   wd=$!
-  wait "$pid"; rc=$?
-  kill -TERM -- "-$wd" 2>/dev/null
+  wait "$pid" 2>/dev/null; rc=$?
+  kill_tree TERM "$wd"; wait "$wd" 2>/dev/null
   if [ -e "$o.timeout" ]; then
     sed -e '/^\(PASS\|FAIL\) /d' "$o"
     echo "FAIL $1 (timed out after ${GS_TEST_CAP}s)"; rc=1
