@@ -1,6 +1,6 @@
 # Linux support: GNU/procps + systemd only
 
-git-sync runs on macOS and on Linux with GNU coreutils, procps and a systemd user session. Platform differences are confined to three services: the agent (launchd or a systemd user timer), the notifier (`osascript` or `notify-send`) and the offline check (`route` or `/proc/net`). Everything else is one POSIX `sh` code path that must run under dash and under bash as `sh`.
+git-sync runs on macOS and on Linux with GNU coreutils, procps and a systemd user session (systemd >= 240, for the `StandardOutput=append:` agent log). Platform differences are confined to three services: the agent (launchd or a systemd user timer), the notifier (`osascript` or `notify-send`) and the offline check (`route` or `/proc/net`). Everything else is one POSIX `sh` code path that must run under dash and under bash as `sh`.
 
 ## Not supported
 

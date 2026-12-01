@@ -15,7 +15,9 @@
 - `git-sync update` shows the release's archive URL instead of a temporary file path while it sets up the new version.
 - The agent's stdout/stderr file is now `~/.git-sync/agent.log` instead of `launchd.log`; `start` removes a leftover `launchd.log`.
 - Setup prints the completion and "Next:" hints only the first time; updating or re-running the setup line over an existing copy no longer repeats them.
-- The offline check reads the kernel routing tables (`/proc/net/route`, `/proc/net/ipv6_route`) on Linux and counts as online on unknown platforms; the macOS check is unchanged.
+- The offline check reads the kernel routing tables (`/proc/net/route`, `/proc/net/ipv6_route`) on Linux and counts as online on unknown platforms; the macOS check is unchanged. Only an IPv4 default with a zero mask that is up, or an IPv6 default that is not a reject route, counts (split-default VPN routes do not).
+- On Linux, `stop` fails with `systemd user session not available` and keeps the units when the user manager is unreachable, instead of deleting them and reporting `Stopped`. Linux needs systemd >= 240 (`StandardOutput=append:`).
+- Paths and values containing backslashes print verbatim under dash.
 - Setup (and so `update`) on Linux reloads an active `git-sync.timer` onto the new copy, leaves an inactive one alone, and notes a previous copy that still exists, as on macOS.
 - On Linux, job-run notifications go through `notify-send`; a missing `notify-send` or desktop session bus only logs `notification failed`. On other platforms nothing is sent.
 - Changing the global `sync.period` while the agent cannot be reloaded (e.g. no systemd user session) saves the value and warns instead of failing.

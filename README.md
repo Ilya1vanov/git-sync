@@ -13,7 +13,8 @@ below.
 Requirements:
 
 - macOS: git >= 2.31. The rest ships with the system.
-- Linux: git >= 2.31, a systemd user session (for `start`), procps (`ps`),
+- Linux: git >= 2.31, a systemd user session, systemd >= 240 (for `start` and
+  `stop`; the agent log uses `StandardOutput=append:`), procps (`ps`),
   coreutils, and optionally `notify-send` for notifications. Setup also needs
   `curl` and `tar`.
 
@@ -525,10 +526,10 @@ The agent is, per platform:
 - macOS: the launchd agent `~/Library/LaunchAgents/com.git-sync.agent.plist`.
 - Linux: the systemd user timer `git-sync.timer` and its oneshot
   `git-sync.service` in `${XDG_CONFIG_HOME:-~/.config}/systemd/user`. The timer
-  fires at `start`, then every `sync.period`; `git-sync status` shows `agent: not
-  loaded` when it is not active. `start` needs a systemd user session and
-  otherwise fails with `systemd user session not available` (other commands keep
-  working). git-sync never enables lingering; for runs while you are logged out,
+  fires at `start`, then every `sync.period`; `git-sync status` shows
+  `Agent:         not loaded` when it is not active. `start` and `stop` need a
+  systemd user session and otherwise fail with `systemd user session not
+  available` (`stop` then keeps the units; other commands keep working). git-sync never enables lingering; for runs while you are logged out,
   run `loginctl enable-linger` yourself.
 
 Either way the agent runs this copy of git-sync with `sync --all --job`, with the
