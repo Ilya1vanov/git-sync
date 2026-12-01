@@ -10,7 +10,7 @@ GS_CONFIG="$GS_HOME/config"
 GS_STATUS_DIR="$GS_HOME/status"
 GS_STATE="$GS_HOME/state"
 GS_LOG="$GS_HOME/git-sync.log"
-GS_LAUNCHD_LOG="$GS_HOME/launchd.log"
+GS_AGENT_LOG="$GS_HOME/agent.log"
 GS_LOCK="$GS_HOME/lock"
 GS_AGENTS_DIR=${GIT_SYNC_AGENTS_DIR:-$HOME/Library/LaunchAgents}
 GS_LABEL=com.git-sync.agent
@@ -1219,8 +1219,8 @@ agent_write_plist() {
     printf '    <key>PATH</key>\n    <string>%s</string>\n' "$(xml_escape "${PATH-}")"
     printf '    <key>GIT_SYNC_HOME</key>\n    <string>%s</string>\n' "$(xml_escape "$GS_HOME")"
     printf '  </dict>\n'
-    printf '  <key>StandardOutPath</key>\n  <string>%s</string>\n' "$(xml_escape "$GS_LAUNCHD_LOG")"
-    printf '  <key>StandardErrorPath</key>\n  <string>%s</string>\n' "$(xml_escape "$GS_LAUNCHD_LOG")"
+    printf '  <key>StandardOutPath</key>\n  <string>%s</string>\n' "$(xml_escape "$GS_AGENT_LOG")"
+    printf '  <key>StandardErrorPath</key>\n  <string>%s</string>\n' "$(xml_escape "$GS_AGENT_LOG")"
     printf '%s\n' '</dict>' '</plist>'
   } > "$GS_PLIST" || die "cannot write $GS_PLIST"
 }
@@ -2108,7 +2108,8 @@ cmd_start() {
   args_none start "$@"
   init_home
   agent_write_plist
-  : > "$GS_LAUNCHD_LOG"
+  : > "$GS_AGENT_LOG"
+  rm -f "$GS_HOME/launchd.log"
   $GS_LAUNCHCTL bootout "gui/$(id -u)/$GS_LABEL" >/dev/null 2>&1
   $GS_LAUNCHCTL bootstrap "gui/$(id -u)" "$GS_PLIST" || die "launchctl bootstrap failed"
   period=$(cfg_get sync.period)

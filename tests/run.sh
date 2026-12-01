@@ -1495,6 +1495,16 @@ test_start_writes_plist_and_bootstraps() {
   assert_eq "$(plutil -extract EnvironmentVariables.GIT_SYNC_HOME raw "$p")" "$GIT_SYNC_HOME" &&
   assert_contains "$(cat "$T/launchctl.calls")" "bootstrap gui/$(id -u) $p"
 }
+test_start_logs_to_agent_log_and_removes_launchd_log() {
+  mkdir -p "$GIT_SYNC_HOME" && echo old > "$GIT_SYNC_HOME/launchd.log" &&
+  echo stale > "$GIT_SYNC_HOME/agent.log" &&
+  gs start >/dev/null &&
+  p="$GIT_SYNC_AGENTS_DIR/com.git-sync.agent.plist" &&
+  assert_eq "$(plutil -extract StandardOutPath raw "$p")" "$GIT_SYNC_HOME/agent.log" &&
+  assert_eq "$(plutil -extract StandardErrorPath raw "$p")" "$GIT_SYNC_HOME/agent.log" &&
+  assert_file "$GIT_SYNC_HOME/agent.log" && [ ! -s "$GIT_SYNC_HOME/agent.log" ] &&
+  [ ! -e "$GIT_SYNC_HOME/launchd.log" ]
+}
 test_start_idempotent_and_stop() {
   gs start >/dev/null && gs start >/dev/null &&
   assert_eq "$(grep -c '^bootstrap' "$T/launchctl.calls")" 2 &&

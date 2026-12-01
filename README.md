@@ -504,7 +504,7 @@ set; everything else uses the defaults.
 | `status/<id>` | Last result per repo (rewritten each run) |
 | `state` | Offline streak (`offline.since`, `offline.lastSkip`; git-config format), cleared when a run finds a default route or syncs a repo |
 | `git-sync.log`, `git-sync.log.1` | Rotating log; rotates when over `log.maxSize` |
-| `launchd.log` | Agent stdout/stderr, truncated on each `start` |
+| `agent.log` | Agent stdout/stderr, truncated on each `start` |
 
 The LaunchAgent is `~/Library/LaunchAgents/com.git-sync.agent.plist`.
 
