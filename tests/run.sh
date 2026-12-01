@@ -6,7 +6,6 @@ ROOT=$(cd -P "$(dirname "$0")/.." && pwd)
 FAILS=0
 PASSES=0
 
-
 # --- tests ---
 GS_COMMANDS="install uninstall list status start stop config sync notifications help"
 test_help() {
@@ -2343,7 +2342,11 @@ test_helpers_usable_outside_runner() {
   out=$(HOME="$orig" TMPDIR="$otmp" ROOT="$ROOT" sh -c '
     set -u
     . "$ROOT/tests/helpers.sh" || exit 1
-    sandbox && make_repos &&
+    sandbox && make_repos || exit 1
+    for v in "$GIT_SYNC_LAUNCHCTL" "$GIT_SYNC_NOTIFY_CMD" "$GIT_SYNC_ROUTE"; do
+      case $v in "$T"/*) ;; *) echo "stub outside the sandbox: $v"; exit 1;; esac
+    done
+    gs start >/dev/null && grep -q "^bootstrap " "$STUB_DIR/launchctl.calls" &&
     gs install "$WORK" >/dev/null && echo "WORK=$WORK" && gs status "$WORK"') || { fail "driving the CLI failed: $out"; return 1; }
   local work; work=$(printf '%s\n' "$out" | sed -n 's/^WORK=//p')
   [ -n "$work" ] || { fail "no WORK printed: $out"; return 1; }
