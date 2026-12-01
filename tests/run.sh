@@ -1527,6 +1527,8 @@ test_status_compact() {
   git clone -q "$T/remote.git" "$T/other" && gs install "$T/other" >/dev/null &&
   git clone -q "$T/remote.git" "$T/gone" && gs install "$T/gone" >/dev/null && rm -rf "$T/gone" &&
   push_commit main && git -C "$WORK" remote add dead "$T/nope.git" && quiet "$GS" sync --all &&
+  # the notes above came from the sync; with ffCheckedOut on, checked-out branches are no hazard
+  git config --global git-sync.ffCheckedOut true &&
   git clone -q "$T/remote.git" "$T/fresh" && gs install "$T/fresh" >/dev/null &&
   out=$(gs status --all) &&
   assert_contains "$out" "Notifications: disabled" &&
@@ -1744,7 +1746,7 @@ agent not loaded"
 }
 # hza_clone NAME: another clone of the remote in $T/NAME (develop tracked).
 hza_clone() {
-  git clone -q "$T/remote.git" "$T/$1" && git -C "$T/$1" branch -q --track develop origin/develop
+  git clone -q "$T/remote.git" "$T/$1" && git -C "$T/$1" branch -q --track develop origin/develop && git -C "$T/$1" config git-sync.ffCheckedOut true
 }
 # hza_ahead NAME: select develop and give it a local commit (hazard develop:ahead).
 hza_ahead() {
@@ -1752,14 +1754,14 @@ hza_ahead() {
   git -C "$T/$1" commit -q --allow-empty -m l1
 }
 test_hazards_all_compact_line_and_clean_repo() {
-  make_repos && hza_clone b && gs install "$WORK" >/dev/null && gs install "$T/b" >/dev/null && hza_ahead b &&
+  make_repos && git config --global git-sync.ffCheckedOut true && hza_clone b && gs install "$WORK" >/dev/null && gs install "$T/b" >/dev/null && hza_ahead b &&
   out=$(gs status -a) &&
   assert_contains "$out" "                        hazards: develop:ahead" &&
   assert_eq "$(printf '%s\n' "$out" | grep -c 'hazards:')" 1 &&
   assert_eq "$(printf '%s\n' "$out" | grep -A1 "$WORK" | grep -c hazards)" 0
 }
 test_hazards_all_compact_keys_after_blocker() {
-  make_repos && gs install "$WORK" >/dev/null && git -C "$WORK" remote add dead "$T/nope.git" &&
+  make_repos && git config --global git-sync.ffCheckedOut true && gs install "$WORK" >/dev/null && git -C "$WORK" remote add dead "$T/nope.git" &&
   git -C "$WORK" config git-sync.branches "develop nope" && git -C "$WORK" checkout -q develop &&
   git -C "$WORK" commit -q --allow-empty -m l1 && quiet "$GS" sync --all &&
   out=$(gs status -a) &&
@@ -1767,14 +1769,14 @@ test_hazards_all_compact_keys_after_blocker() {
                         hazards: develop:ahead, nope:missing"
 }
 test_hazards_all_note_and_hazards_both() {
-  make_repos && gs install "$WORK" >/dev/null && git -C "$WORK" config git-sync.branches "main develop" &&
+  make_repos && git config --global git-sync.ffCheckedOut true && gs install "$WORK" >/dev/null && git -C "$WORK" config git-sync.branches "main develop" &&
   git -C "$WORK" checkout -q develop && git -C "$WORK" commit -q --allow-empty -m l1 && push_commit main &&
   quiet "$GS" sync --all && out=$(gs status -a) &&
   assert_contains "$out" "                        note: develop: ahead 1 (not pushed)
                         hazards: develop:ahead"
 }
 test_hazards_all_verbose_details() {
-  make_repos && hza_clone b && gs install "$WORK" >/dev/null && gs install "$T/b" >/dev/null && hza_ahead b &&
+  make_repos && git config --global git-sync.ffCheckedOut true && hza_clone b && gs install "$WORK" >/dev/null && gs install "$T/b" >/dev/null && hza_ahead b &&
   git -C "$T/b" config git-sync.branches "develop nope" &&
   out=$(gs status -av) && assert_contains "$out" "  hazards:
     develop:ahead: ahead 1
@@ -1782,7 +1784,7 @@ test_hazards_all_verbose_details() {
   assert_eq "$(printf '%s\n' "$out" | grep -c 'hazards:')" 1
 }
 test_hazards_all_sort_order_and_list_order() {
-  make_repos a && hza_clone b && hza_clone c && hza_clone d && hza_clone e &&
+  make_repos a && git config --global git-sync.ffCheckedOut true && hza_clone b && hza_clone c && hza_clone d && hza_clone e &&
   git -C "$T/d" remote add dead "$T/nope.git" &&
   gs install "$T/a" >/dev/null && gs install "$T/b" >/dev/null && gs install "$T/d" >/dev/null && quiet "$GS" sync --all &&
   gs install "$T/c" >/dev/null && gs install "$T/e" >/dev/null && hza_ahead b && hza_ahead c &&
