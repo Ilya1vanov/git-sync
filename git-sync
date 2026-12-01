@@ -1259,14 +1259,14 @@ EOF
     ;;
     uninstall) cat <<'EOF'
 Usage: git-sync uninstall [<path>]
-       git-sync uninstall -r <dir> --watch
+       git-sync uninstall -r|-w|-rw <dir>
 
 Remove a repo (default: the current one) from the sync list.
 
 Options:
-  -r         Act on the folder <dir>
-  --watch    With -r: stop watching <dir>; its repos stay installed
-  -h, --help Show this help
+  -r, --root  Remove every listed repo directly inside <dir>
+  -w, --watch Stop watching <dir> and drop its exclusions; its repos stay
+  -h, --help  Show this help
 EOF
     ;;
     list) cat <<'EOF'
@@ -1567,15 +1567,47 @@ EOF
   done
 }
 
-# uninstall_root DIR: stop watching DIR; its repos and exclusions stay.
-uninstall_root() {
-  local dir
-  # The root may be gone already: canon_path then resolves only its parent.
+# unwatch_dir DIR: stop watching DIR and drop the exclusions directly inside
+# it; its repos stay. DIR may be gone already: canon_path then resolves only
+# its parent. Dies if DIR is not a watched root.
+unwatch_dir() {
+  local dir ex
   dir=$(canon_path "$1")
   root_watched "$dir" || die "not a watched root: $dir"
   git config -f "$GS_CONFIG" --fixed-value --unset-all sync.root "$dir" || die "cannot write $GS_CONFIG"
   log_msg INFO "unwatch: $dir"
   echo "Unwatched: $dir"
+  while IFS= read -r ex; do
+    [ -n "$ex" ] && [ "$(dirname "$ex")" = "$dir" ] || continue
+    git config -f "$GS_CONFIG" --fixed-value --unset-all sync.exclude "$ex" || die "cannot write $GS_CONFIG"
+    log_msg INFO "unwatch: $ex no longer excluded"
+  done <<EOF2
+$(list_excludes)
+EOF2
+}
+
+# uninstall_children DIR: uninstall every listed repo whose parent folder is
+# DIR (as `uninstall <repo>` does, so a watched root excludes them). DIR may be
+# gone already. ALLOW_EMPTY=1: finding none is not an error.
+uninstall_children() {
+  local dir repo out found=0 done_=0 failed=0 allow_empty=${2:-0}
+  dir=$(canon_path "$1")
+  while IFS= read -r repo; do
+    [ -n "$repo" ] && [ "$(dirname "$repo")" = "$dir" ] || continue
+    found=$((found + 1))
+    # Subshell: cmd_uninstall calls die on failure; keep going with the rest.
+    if out=$(cmd_uninstall "$repo"); then
+      echo "$out"
+      done_=$((done_ + 1))
+    else
+      failed=$((failed + 1))
+    fi
+  done <<EOF2
+$(list_repos)
+EOF2
+  [ "$found" -gt 0 ] || [ "$allow_empty" = 1 ] || die "no listed repositories in $dir"
+  echo "$done_ uninstalled, $failed failed"
+  [ "$failed" -eq 0 ]
 }
 
 cmd_uninstall() {
@@ -1585,17 +1617,26 @@ cmd_uninstall() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --) shift; break ;;
-      -r) root=1 ;;
-      --watch) watch=1 ;;
+      -r|--root) root=1 ;;
+      -w|--watch) watch=1 ;;
       *) usage_die uninstall "unknown option: $1" ;;
     esac
     shift
   done
   [ $# -le 1 ] || usage_die uninstall "too many arguments"
   if [ "$root" = 1 ] || [ "$watch" = 1 ]; then
-    [ "$root" = 1 ] && [ "$watch" = 1 ] || usage_die uninstall "-r needs --watch (and --watch needs -r)"
-    [ $# -eq 1 ] || usage_die uninstall "-r needs <dir>"
-    uninstall_root "$1"
+    [ $# -eq 1 ] || usage_die uninstall "--root and --watch need <dir>"
+    # The watch goes first, so uninstalling the repos creates no exclusions.
+    if [ "$watch" = 1 ]; then
+      if [ "$root" = 1 ]; then
+        root_watched "$(canon_path "$1")" && unwatch_dir "$1"
+        uninstall_children "$1" 1
+      else
+        unwatch_dir "$1"
+      fi
+    else
+      uninstall_children "$1"
+    fi
     return
   fi
   local target=${1:-.} repo root=

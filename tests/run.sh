@@ -1792,8 +1792,8 @@ test_status_local_excluded() {
   git clone -q "$T/remote.git" "$T/p/x" && gs install "$T/p/x" >/dev/null &&
   gs uninstall "$T/p/x" >/dev/null && cd "$T/p/x" && out=$(gs status) &&
   assert_eq "$out" "$(printf '%s\nexcluded from watched root %s (run '"'git-sync install'"' to add it back)' "$T/p/x" "$T/p")" &&
-  gs uninstall -r "$T/p" --watch >/dev/null && out=$(gs status) &&
-  assert_eq "$out" "$(printf '%s\nexcluded (run '"'git-sync install'"' to add it back)' "$T/p/x")"
+  gs uninstall -w "$T/p" >/dev/null && out=$(gs status) &&
+  assert_eq "$out" "$(printf '%s\nnot installed (run '"'git-sync install'"')' "$T/p/x")"
 }
 test_status_local_outside_repo_and_flags() {
   mkdir "$T/plain" && cd "$T/plain" &&
@@ -2065,15 +2065,53 @@ test_watch_unwatch_keeps_repos_and_exclusions() {
   make_repos && mkdir "$T/p: q" && ln -s "$T/p: q" "$T/l" &&
   git clone -q "$T/remote.git" "$T/p: q/a" && git clone -q "$T/remote.git" "$T/p: q/b" &&
   gs install -rw "$T/p: q" >/dev/null && gs uninstall "$T/p: q/b" >/dev/null &&
-  out=$(gs uninstall -r "$T/l" --watch) && assert_eq "$out" "Unwatched: $T/p: q" &&
-  assert_eq "$(roots)" "" && assert_eq "$(excludes)" "$T/p: q/b" &&
+  assert_eq "$(excludes)" "$T/p: q/b" &&
+  out=$(gs uninstall --watch "$T/l") && assert_eq "$out" "Unwatched: $T/p: q" &&
+  assert_eq "$(roots)" "" && assert_eq "$(excludes)" "" &&
   git clone -q "$T/remote.git" "$T/p: q/c" && gs sync --all >/dev/null &&
   assert_eq "$(git config -f "$GIT_SYNC_HOME/config" --get-all sync.repo)" "$T/p: q/a" &&
-  { gs uninstall -r "$T/p: q" --watch 2>"$T/err"; assert_eq $? 1; } &&
+  { gs uninstall -w "$T/p: q" 2>"$T/err"; assert_eq $? 1; } &&
   assert_contains "$(cat "$T/err")" "not a watched root: $T/p: q" &&
-  { gs uninstall -r "$T/p: q" 2>/dev/null; assert_eq $? 2; } &&
   gs install -rw "$T/p: q" >/dev/null && rm -rf "$T/p: q" &&
-  gs uninstall -r "$T/p: q/" --watch >/dev/null && assert_eq "$(roots)" ""
+  gs uninstall -w "$T/p: q/" >/dev/null && assert_eq "$(roots)" ""
+}
+test_uninstall_root_unwatched_folder() {
+  make_repos && mkdir "$T/p: q" && git clone -q "$T/remote.git" "$T/p: q/a" &&
+  git clone -q "$T/remote.git" "$T/p: q/b" && gs install -r "$T/p: q" >/dev/null &&
+  gs install "$WORK" >/dev/null &&
+  out=$(gs uninstall -r "$T/p: q") &&
+  assert_contains "$out" "Uninstalled: $T/p: q/a" && assert_contains "$out" "Uninstalled: $T/p: q/b" &&
+  assert_contains "$out" "2 uninstalled, 0 failed" &&
+  assert_eq "$(git config -f "$GIT_SYNC_HOME/config" --get-all sync.repo)" "$WORK" &&
+  assert_eq "$(excludes)" "" &&
+  { gs uninstall --root "$T/p: q" >/dev/null 2>"$T/err"; assert_eq $? 1; } &&
+  assert_contains "$(cat "$T/err")" "no listed repositories in"
+}
+test_uninstall_root_watched_folder_excludes() {
+  make_repos && mkdir "$T/p" && git clone -q "$T/remote.git" "$T/p/a" &&
+  gs install -rw "$T/p" >/dev/null && gs uninstall -r "$T/p" >/dev/null &&
+  assert_eq "$(excludes)" "$T/p/a" && assert_eq "$(roots)" "$T/p" &&
+  gs sync --all >/dev/null && assert_eq "$(gs list | head -1)" "No repos."
+}
+test_uninstall_root_deleted_folder() {
+  make_repos && mkdir "$T/p" && git clone -q "$T/remote.git" "$T/p/a" &&
+  gs install -r "$T/p" >/dev/null && rm -rf "$T/p" &&
+  gs uninstall -r "$T/p/" >/dev/null && assert_eq "$(gs list)" "No repos."
+}
+test_uninstall_rw_removes_all() {
+  make_repos && mkdir "$T/p" && git clone -q "$T/remote.git" "$T/p/a" &&
+  git clone -q "$T/remote.git" "$T/p/b" && gs install -rw "$T/p" >/dev/null &&
+  gs uninstall "$T/p/b" >/dev/null &&
+  out=$(gs uninstall -wr "$T/p") && assert_contains "$out" "Unwatched: $T/p" &&
+  assert_contains "$out" "Uninstalled: $T/p/a" &&
+  assert_eq "$(gs list)" "No repos." &&
+  gs install -w "$T/p" >/dev/null && gs uninstall -rw "$T/p" >/dev/null &&
+  assert_eq "$(gs list)" "No repos." && assert_eq "$(excludes)" ""
+}
+test_uninstall_flags_need_dir() {
+  { gs uninstall -r 2>/dev/null; assert_eq $? 2; } &&
+  { gs uninstall -w 2>/dev/null; assert_eq $? 2; } &&
+  { gs uninstall -rw 2>/dev/null; assert_eq $? 2; }
 }
 test_watch_missing_root_warns() {
   make_repos && gs install "$WORK" >/dev/null && mkdir "$T/p q" &&
@@ -2099,8 +2137,8 @@ test_watch_list_sections() {
   assert_eq "$(gs list)" "$(printf '%s\n\n%s\n%s\n%s' "$T/p/a  fast-forward  never" "Watched roots:" "  $T/p" "  $T/q r")" &&
   gs uninstall "$T/p/a" >/dev/null &&
   assert_eq "$(gs list)" "$(printf '%s\n\n%s\n%s\n%s\n\n%s\n%s' "No repos." "Watched roots:" "  $T/p" "  $T/q r" "Excluded:" "  $T/p/a")" &&
-  gs uninstall -r "$T/p" --watch >/dev/null && gs uninstall -r "$T/q r" --watch >/dev/null &&
-  assert_eq "$(gs list)" "$(printf '%s\n\n%s\n%s' "No repos." "Excluded:" "  $T/p/a")"
+  gs uninstall -w "$T/p" >/dev/null && gs uninstall -w "$T/q r" >/dev/null &&
+  assert_eq "$(gs list)" "No repos."
 }
 test_list_watch_only_roots() {
   make_repos && gs install "$WORK" >/dev/null &&
@@ -2273,18 +2311,25 @@ test_hints_install() {
   assert_eq "$(hints install -r some/dir --watch)" ""
 }
 test_hints_uninstall_watch() {
-  assert_eq "$(hints uninstall -r 2>&1)" "$(printf -- '--watch\tStop watching <dir>')" &&
+  local r w
+  r=$(printf -- '--root\tUninstall every listed repo directly inside <dir>')
+  w=$(printf -- '--watch\tStop watching <dir>, keeping its repos')
+  assert_eq "$(hints uninstall -r 2>&1)" "$(printf '%s\n@dirs' "$w")" &&
   mkdir "$T/p: q" && gs install -rw "$T/p: q" >/dev/null &&
-  assert_eq "$(hints uninstall -r)" "$(printf -- '--watch\tStop watching <dir>\n%s\twatched root' "$T/p: q")" &&
-  assert_eq "$(hints uninstall -r --watch)" "$(printf '%s\twatched root' "$T/p: q")" &&
-  assert_eq "$(hints uninstall -r "$T/p: q")" "$(printf -- '--watch\tStop watching <dir>')" &&
+  assert_eq "$(hints uninstall -w)" "$(printf '%s\n%s\twatched root' "$r" "$T/p: q")" &&
+  assert_eq "$(hints uninstall --watch)" "$(printf '%s\n%s\twatched root' "$r" "$T/p: q")" &&
+  assert_eq "$(hints uninstall -r --watch)" "@dirs" &&
+  assert_eq "$(hints uninstall -rw)" "@dirs" &&
+  assert_eq "$(hints uninstall -rw "$T/p: q")" "" &&
+  assert_eq "$(hints uninstall -r "$T/p: q")" "$w" &&
+  assert_eq "$(hints uninstall -w "$T/p: q")" "$r" &&
   assert_eq "$(hints uninstall -r --watch "$T/p: q")" ""
 }
 test_hints_repos() {
-  assert_eq "$(hints uninstall 2>&1)" "" &&
+  assert_eq "$(hints uninstall 2>&1 | cut -f1 | tr '\n' ' ')" "--root --watch " &&
   assert_eq "$(hints sync 2>&1 | cut -f1)" "--all" &&
   make_repos "sp ace" && gs install "$WORK" >/dev/null &&
-  assert_eq "$(hints uninstall)" "$(printf '%s\tregistered repo' "$WORK")" &&
+  assert_contains "$(hints uninstall)" "$(printf '%s\tregistered repo' "$WORK")" &&
   out=$(hints sync) &&
   assert_contains "$out" "$(printf -- '--all\tSync every listed repo')" &&
   assert_contains "$out" "$(printf '%s\tregistered repo' "$WORK")" &&
@@ -2334,7 +2379,7 @@ test_hints_notifications() {
 test_hints_zsh_parity() {
   command -v zsh >/dev/null || { echo "    (skipped: no zsh)" >&2; return 0; }
   make_repos "sp ace" && gs install "$WORK" >/dev/null &&
-  for args in "" "install" "install -r" "sync" "uninstall" "uninstall -r" "status -v" "status --all" "config" "config --global sync.mode" "config sync.period" "config --global sync.disableOfflineCheck" "notifications"; do
+  for args in "" "install" "install -r" "sync" "uninstall" "uninstall -r" "uninstall -w" "status -v" "status --all" "config" "config --global sync.mode" "config sync.period" "config --global sync.disableOfflineCheck" "notifications"; do
     assert_eq "$(hints_in zsh $args)" "$(hints_in bash $args)" "args: $args" || return 1
   done
 }
@@ -2384,7 +2429,7 @@ test_zsh_complete_frontend() {
   command -v zsh >/dev/null || { echo "    (skipped: no zsh)" >&2; return 0; }
   make_repos "a:b c" && gs install "$WORK" >/dev/null &&
   assert_contains "$(zsh_complete git-sync st)" "describe status:Show sync status of this repo, or all with --all" &&
-  assert_eq "$(zsh_complete git-sync uninstall "")" "describe $T/a\\:b c:registered repo" &&
+  assert_eq "$(zsh_complete git-sync uninstall "")" "$(printf '%s\n%s\n%s' "describe --root:Uninstall every listed repo directly inside <dir>" "describe --watch:Stop watching <dir>, keeping its repos" "describe $T/a\\:b c:registered repo")" &&
   out=$(zsh_complete git-sync install "") &&
   assert_contains "$out" "describe --root:Install every repo directly inside <dir> now" &&
   assert_contains "$out" "files -/" &&

@@ -48,17 +48,33 @@ __git_sync_install_args() {
   if [ "$dir" -eq 0 ]; then echo @dirs; fi
 }
 
-# __git_sync_root_args WORD...: hints for the words after "uninstall -r":
-# --watch until given, then a watched root.
-__git_sync_root_args() {
-  local a watch=0 dir=0
+# __git_sync_uninstall_args WORD...: hints for the words after "uninstall".
+# Typed short flags and clusters count as their long forms. A repo only when
+# no flag or directory is given; watched roots for -w without -r, else a directory.
+__git_sync_uninstall_args() {
+  local a root=0 watch=0 dir=0 dd=0
   for a in "$@"; do
-    case $a in --watch) watch=1 ;; -*) ;; *) dir=1 ;; esac
+    if [ "$dd" -eq 1 ]; then dir=1; continue; fi
+    case $a in
+      --) dd=1 ;;
+      --root) root=1 ;;
+      --watch) watch=1 ;;
+      --*) ;;
+      -*) case $a in *r*) root=1 ;; esac; case $a in *w*) watch=1 ;; esac ;;
+      *) dir=1 ;;
+    esac
   done
-  if [ "$watch" -eq 0 ]; then
-    __git_sync_hint --watch "Stop watching <dir>"
+  if [ "$dir" -eq 1 ] && [ "$root" -eq 0 ] && [ "$watch" -eq 0 ]; then return 0; fi
+  if [ "$root" -eq 0 ]; then __git_sync_hint --root "Uninstall every listed repo directly inside <dir>"; fi
+  if [ "$watch" -eq 0 ]; then __git_sync_hint --watch "Stop watching <dir>, keeping its repos"; fi
+  [ "$dir" -eq 0 ] || return 0
+  if [ "$root" -eq 0 ] && [ "$watch" -eq 0 ]; then
+    __git_sync_repos
+  elif [ "$root" -eq 0 ]; then
+    __git_sync_roots
+  else
+    echo @dirs
   fi
-  if [ "$dir" -eq 0 ]; then __git_sync_roots; fi
 }
 
 # __git_sync_keys: settable config keys (sync.repo, sync.root and sync.exclude
@@ -147,11 +163,7 @@ __git_sync_hints() {
     install)
       __git_sync_install_args "$@" ;;
     uninstall)
-      if [ $# -eq 0 ]; then
-        __git_sync_repos
-      elif [ "$1" = -r ]; then
-        shift; __git_sync_root_args "$@"
-      fi ;;
+      __git_sync_uninstall_args "$@" ;;
     sync)
       if [ $# -eq 0 ]; then
         __git_sync_hint --all "Sync every listed repo"

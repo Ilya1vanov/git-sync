@@ -66,7 +66,7 @@ to your shell's rc file. Enabling it is up to you; rc files are never edited.
 ```
 
 Completes commands, flags, config keys and values, installed repos for
-`uninstall` and `sync`, and watched roots for `uninstall -r --watch`, with a short description for each. zsh shows the
+`uninstall` and `sync`, and watched roots for `uninstall -w`, with a short description for each. zsh shows the
 descriptions in its menu and a hint for free-form values such as
 `sync.period`. bash shows them when you press Tab twice with several
 matches. In bash, contexts with no candidates fall back to filename
@@ -118,7 +118,7 @@ Resolution order: per-repo value, then global value, then default. Inspect with
 | `log.maxSize` | no | `3M` | number with optional `K`/`M`/`G`, bytes if no unit |
 | `notify.enabled` | no | `false` | `true`, `false` |
 | `notify.events` | no | `blocked` | non-empty subset of `finished blocked` |
-| `sync.root` | no | unset | read-only: watched roots (managed by `install -w`/`uninstall -r --watch`) |
+| `sync.root` | no | unset | read-only: watched roots (managed by `install -w`/`uninstall -w`) |
 | `sync.exclude` | no | unset | read-only: excluded repos (managed by `uninstall`/`install`) |
 
 ```sh
@@ -147,7 +147,9 @@ logged at WARN) and the next level applies.
 ```sh
 git-sync install -w ~/projects             # watch the folder; its repos come at the next sync --all
 git-sync install -rw ~/projects            # install the repos there now, and watch the folder
-git-sync uninstall -r ~/projects --watch   # stop watching; installed repos stay
+git-sync uninstall -w ~/projects           # stop watching; installed repos stay
+git-sync uninstall -r ~/projects           # uninstall the repos directly inside it
+git-sync uninstall -rw ~/projects          # both, without creating exclusions
 ```
 
 Every `sync --all` run (job or manual) scans each watched root with the same
@@ -170,8 +172,13 @@ next online run syncs them. `sync` and `sync <path>` never scan.
   *exclusion*, so the scan does not add it back, even after you delete and
   re-clone it. `install <repo>` removes the exclusion. An excluded main
   worktree also keeps its linked worktrees under a watched root out.
-- Unwatching keeps the folder's repos installed and keeps its exclusions; run
-  `uninstall <repo>` for each repo you also want to stop syncing.
+- `uninstall -w <dir>` keeps the folder's repos installed and removes the
+  exclusions directly inside it (`not a watched root: <dir>`, exit 1, if it is
+  not watched). `uninstall -r <dir>` uninstalls every listed repo directly
+  inside `<dir>` like `uninstall <repo>` (so a still-watched folder excludes
+  them), prints a line per repo and a summary, and exits 1 if none is listed;
+  `<dir>` may be gone. `uninstall -rw <dir>` unwatches first, so no exclusions
+  are created, and finding no repos is not an error.
 - A missing or unreadable root is logged as a warning (and printed on stderr in
   manual runs) and does not change the exit code or notifications. A folder
   with a `.git` that is not a usable repository (corrupt, or refused by
@@ -190,7 +197,7 @@ Only watch folders where you clone repos you trust.
 git-sync install [<path>]
 git-sync install -r|-w|-rw <dir>
 git-sync uninstall [<path>]
-git-sync uninstall -r <dir> --watch
+git-sync uninstall -r|-w|-rw <dir>
 git-sync list [-w]
 git-sync status [<path>]
 git-sync status --all [--verbose] [--list-order]
