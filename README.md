@@ -7,8 +7,18 @@ selected local branches, but only when that is safe. It never merges, rebases,
 resets, stashes or commits. Anything that would need judgment is recorded as a
 *blocker* and left alone.
 
-Requirements: macOS, git >= 2.31. It is a single POSIX `sh` file with no other
-dependencies.
+It is a single POSIX `sh` file with no dependencies beyond the platform tools
+below.
+
+Requirements:
+
+- macOS: git >= 2.31. The rest ships with the system.
+- Linux: git >= 2.31, a systemd user session (for `start`), procps (`ps`),
+  coreutils, and optionally `notify-send` for notifications. Setup also needs
+  `curl` and `tar`.
+
+Not supported: busybox/Alpine, WSL1, BSDs and other Unixes, and cron-based
+scheduling. On these, `start` and `stop` fail with `unsupported OS`.
 
 ## Setup
 

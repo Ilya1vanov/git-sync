@@ -4,8 +4,8 @@
 
 Please report vulnerabilities privately through GitHub's
 [private vulnerability reporting](https://github.com/Ilya1vanov/git-sync/security/advisories/new),
-not in a public issue. Include the git-sync commit, your macOS and git
-versions, and steps to reproduce.
+not in a public issue. Include the git-sync commit, your OS (macOS or Linux
+distribution) and git versions, and steps to reproduce.
 
 Only the latest commit on `main` is supported.
 
