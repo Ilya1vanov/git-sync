@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.1.0 (2026-12-01)
+
 - `--version` prints the semver release (`git-sync X.Y.Z`); commit and date stamping is gone.
 - `git-sync update [-y]` updates to the latest release, after showing the changelog of every newer release.
 - Setup with a release tag as `GIT_SYNC_REF` reports `updated`.
