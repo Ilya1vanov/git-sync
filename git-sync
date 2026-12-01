@@ -830,6 +830,27 @@ hazard_missing() {
   printf '%s:missing\tno local branch\n' "$2"
 }
 
+# hazard_worktree REPO BRANCH: checked-out / in-progress / dirty, by the same
+# checks sync_ff makes once the branch is behind. Needs no upstream.
+hazard_worktree() {
+  local repo=$1 b=$2 w name n
+  if w=$(worktree_of "$repo" "$b"); then
+    if [ "$(cfg_get sync.ffCheckedOut "$repo")" != true ]; then
+      printf '%s:checked-out\tchecked out in %s\n' "$b" "$w"
+    elif name=$(ff_inprogress "$w"); then
+      printf '%s:in-progress\t%s in %s\n' "$b" "$name" "$w"
+    elif ff_being_rebased "$repo" "$b"; then
+      printf '%s:in-progress\tbranch is being rebased/bisected\n' "$b"
+    else
+      n=$(git -C "$w" status --porcelain --untracked-files=no | wc -l | tr -d ' ')
+      [ "$n" = 0 ] || printf '%s:dirty\t%s tracked files changed in %s\n' "$b" "$n" "$w"
+    fi
+  elif ff_being_rebased "$repo" "$b"; then
+    printf '%s:in-progress\tbranch is being rebased/bisected\n' "$b"
+  fi
+  return 0
+}
+
 # hazard_upstream REPO BRANCH: rc 0 (and a line) if BRANCH has no usable upstream.
 hazard_upstream() {
   local repo=$1 b=$2 remote merge
@@ -853,6 +874,7 @@ hazard_ahead() {
 # hazards_branch REPO BRANCH: the hazards of one selected branch.
 hazards_branch() {
   hazard_missing "$1" "$2" && return 0
+  hazard_worktree "$1" "$2"
   hazard_upstream "$1" "$2" && return 0
   hazard_ahead "$1" "$2"
 }

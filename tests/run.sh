@@ -1667,8 +1667,9 @@ test_status_local_exit_zero_and_home_not_created() {
   assert_no_file "$GIT_SYNC_HOME" && gs status --all >/dev/null && assert_no_file "$GIT_SYNC_HOME"
 }
 # --- hazards (local report) ---
-# hz_setup [name]: installed fast-forward repo; cwd inside it.
-hz_setup() { make_repos "$@" && gs install "$WORK" >/dev/null && cd "$WORK"; }
+# hz_setup [name]: installed fast-forward repo; cwd inside it. sync.ffCheckedOut is
+# true so a checked-out branch alone is no hazard; worktree tests set it as needed.
+hz_setup() { make_repos "$@" && gs install "$WORK" >/dev/null && cd "$WORK" && git config git-sync.ffCheckedOut true; }
 test_hazards_clean_has_no_section() {
   hz_setup "sp ace: x" && out=$(gs status) && assert_not_contains "$out" "hazards"
 }
@@ -1717,7 +1718,7 @@ test_hazards_not_listed_none() {
   assert_not_contains "$(gs status)" "hazards"
 }
 test_hazards_pending_path_arg_and_read_only() {
-  make_repos "w: 1" && gs install "$WORK" >/dev/null && mkdir "$WORK/sub" &&
+  make_repos "w: 1" && gs install "$WORK" >/dev/null && mkdir "$WORK/sub" && git -C "$WORK" config git-sync.ffCheckedOut true &&
   git -C "$WORK" remote set-head origin -d >/dev/null && git -C "$WORK" checkout -q develop &&
   git -C "$WORK" branch -q -D main && git -C "$WORK" config git-sync.branches "nope" &&
   mv "$T/remote.git" "$T/remote.moved" && cd "$T" &&
@@ -1792,6 +1793,39 @@ test_hazards_all_sort_order_and_list_order() {
 }
 test_hazards_help_mentions() {
   assert_contains "$("$GS" status --help)" "hazards"
+}
+# --- hazards: worktree kinds ---
+test_hazards_checked_out_vs_ffcheckedout() {
+  hz_setup "w: 1" && git config git-sync.ffCheckedOut false && out=$(gs status) && assert_contains "$out" "    main:checked-out: checked out in $WORK" &&
+  echo y > f.txt && git add f.txt && git commit -q -m t &&
+  echo z >> f.txt && out=$(gs status) && assert_not_contains "$out" "main:dirty" &&
+  git config git-sync.ffCheckedOut true && out=$(gs status) &&
+  assert_contains "$out" "    main:dirty: 1 tracked files changed in $WORK" && assert_not_contains "$out" "checked-out"
+}
+test_hazards_clean_worktree_ffcheckedout_true_none() {
+  hz_setup && assert_not_contains "$(gs status)" "hazards:" &&
+  echo u > untracked.txt && assert_not_contains "$(gs status)" "hazards:"
+}
+test_hazards_in_progress_merge_and_ffcheckedout_false() {
+  hz_setup && git checkout -q -b side &&
+  echo a > m.txt && git add m.txt && git commit -q -m a && git checkout -q main &&
+  echo b > m.txt && git add m.txt && git commit -q -m b && { git merge side >/dev/null 2>&1; true; } &&
+  out=$(gs status) && assert_contains "$out" "    main:in-progress: MERGE_HEAD in $WORK" &&
+  git config git-sync.ffCheckedOut false && out=$(gs status) &&
+  assert_contains "$out" "main:checked-out" && assert_not_contains "$out" "in-progress" && assert_not_contains "$out" "main:dirty"
+}
+test_hazards_linked_worktree_and_rebase_and_several() {
+  hz_setup && git config git-sync.branches "develop" && git config git-sync.ffCheckedOut false &&
+  git worktree add -q "$T/lw: 2" develop && out=$(gs status) &&
+  assert_contains "$out" "    develop:checked-out: checked out in $(cd "$T/lw: 2" && pwd -P)" &&
+  git worktree remove --force "$T/lw: 2" && git worktree add -q --detach "$T/lw: 3" develop &&
+  mkdir -p "$(git -C "$T/lw: 3" rev-parse --git-path rebase-merge)" &&
+  echo refs/heads/develop > "$(git -C "$T/lw: 3" rev-parse --git-path rebase-merge/head-name)" &&
+  out=$(gs status) && assert_contains "$out" "    develop:in-progress: branch is being rebased/bisected"
+}
+test_hazards_checked_out_and_ahead_together() {
+  hz_setup && git config git-sync.ffCheckedOut false && git commit -q --allow-empty -m l1 && out=$(gs status) &&
+  assert_contains "$out" "    main:checked-out: checked out in $WORK" && assert_contains "$out" "    main:ahead: ahead 1"
 }
 test_status_local_states_full_paths_with_spaces_and_colons() {
   make_repos && touch "$T/loaded" && R="$T/ro ot: a" && mkdir "$R" && gs install -rw "$R" >/dev/null &&
