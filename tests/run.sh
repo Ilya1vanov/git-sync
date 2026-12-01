@@ -1604,6 +1604,16 @@ test_linux_start_writes_units_and_enables_timer() {
   assert_contains "$(cat "$T/systemctl.calls")" "--user restart git-sync.timer" &&
   [ ! -e "$T/launchctl.calls" ] && [ ! -s "$GIT_SYNC_HOME/agent.log" ]
 }
+test_linux_unit_dollar_doubled_only_in_execstart() {
+  export GIT_SYNC_OS=Linux
+  mkdir -p "$T/d\$ir" && ln -s "$GS" "$T/d\$ir/git-sync" && export GIT_SYNC_HOME="$T/h\$ome" &&
+  PATH="$T/a\$b:$PATH" "$T/d\$ir/git-sync" start >/dev/null &&
+  s="$GIT_SYNC_AGENTS_DIR/git-sync.service" &&
+  assert_contains "$(cat "$s")" "ExecStart=\"$(cd -P "$T" && pwd)/d\$\$ir/git-sync\" sync" &&
+  assert_contains "$(cat "$s")" "Environment=\"PATH=$T/a\$b:" &&
+  assert_contains "$(cat "$s")" "Environment=\"GIT_SYNC_HOME=$T/h\$ome\"" &&
+  assert_contains "$(cat "$s")" "StandardOutput=append:$T/h\$ome/agent.log"
+}
 test_linux_stop_removes_units_and_status_follows() {
   export GIT_SYNC_OS=Linux
   assert_contains "$(gs status --all)" "Agent:         not loaded" &&

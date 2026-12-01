@@ -1278,7 +1278,11 @@ agent_write_plist() {
 
 # systemd_escape VALUE: VALUE for use inside double quotes in a unit file.
 systemd_escape() {
-  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g' -e 's/\$/$$/g'
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g'
+}
+# systemd_escape_exec VALUE: the same for ExecStart=, the only line that expands `$`.
+systemd_escape_exec() {
+  systemd_escape "$1" | sed -e 's/\$/$$/g'
 }
 
 agent_write_units() {
@@ -1289,7 +1293,7 @@ agent_write_units() {
   mkdir -p "$GS_AGENTS_DIR" || die "cannot create $GS_AGENTS_DIR"
   {
     printf '%s\n' '[Unit]' 'Description=git-sync job run' '' '[Service]' 'Type=oneshot'
-    printf 'ExecStart="%s" sync --all --job\n' "$(systemd_escape "$self")"
+    printf 'ExecStart="%s" sync --all --job\n' "$(systemd_escape_exec "$self")"
     printf 'Environment="PATH=%s"\n' "$(systemd_escape "${PATH-}")"
     printf 'Environment="GIT_SYNC_HOME=%s"\n' "$(systemd_escape "$GS_HOME")"
     printf 'StandardOutput=append:%s\n' "$logp"
