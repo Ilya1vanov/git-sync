@@ -12,7 +12,7 @@ Its `ps`, `xargs` and other tools differ from the GNU/procps and BSD ones the pr
 
 ## Why no cron
 
-A cron entry has no per-user lifecycle git-sync can query (`status` shows whether the agent is loaded), no run-on-start, and no catch-up after sleep. systemd user timers give all of these, as launchd does on macOS, so both platforms keep the same agent semantics.
+A cron entry has no per-user lifecycle git-sync can query (`status` shows whether the agent is loaded), no run-on-start, and only minute granularity (`sync.period` allows seconds). systemd user timers give all of these, as launchd does on macOS, so both platforms keep the same agent semantics.
 
 ## Why OS branches only for the three services
 
