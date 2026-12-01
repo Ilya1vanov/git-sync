@@ -19,6 +19,9 @@ _Avoid_: install for placing git-sync itself on a machine (that is setup)
 Placing git-sync on a machine, with the one-line installer or `sh install.sh` from a clone.
 _Avoid_: install
 
+**Release**:
+A `vX.Y.Z` tag on `main`; what users get by default.
+
 **Update**:
 Re-running setup to get newer code. A loaded agent is reloaded onto the new copy.
 _Avoid_: upgrade

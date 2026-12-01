@@ -465,6 +465,15 @@ sh install.sh          # sets up this clone's files, uncommitted changes include
 them. `--version` prints the same release from a clone, a dev setup and the
 setup line. The setup line always downloads, even when run inside a clone.
 
+## Releases
+
+A release is a `vX.Y.Z` tag on `main`; day-to-day work lands on `develop`. The
+maintainer writes the entry under `## Unreleased` in `CHANGELOG.md`, then runs
+`sh release.sh <major|minor|patch>` from a clean `develop` in sync with origin.
+It runs the tests, dates the changelog entry, bumps the version, commits,
+tags, fast-forwards `main` and pushes. `sh release.sh --verify vX.Y.Z` checks a
+tag against the version and its changelog entry.
+
 ## Tests
 
 ```sh

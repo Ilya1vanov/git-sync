@@ -2357,6 +2357,125 @@ test_helpers_require_root() {
   assert_contains "$out" "ROOT"
 }
 
+# --- release.sh ---
+# make_release: a bare $T/rel-origin.git and a clone $T/rel on develop (main at the
+# same commit, both pushed) holding a stub git-sync at GS_VERSION 0.3.1, a changelog
+# with entries under Unreleased and release.sh itself. The Check fails while
+# $T/check-fails exists.
+make_release() {
+  git init -q --bare "$T/rel-origin.git" &&
+  git init -q -b develop "$T/rel" &&
+  mkdir -p "$T/rel/docs/agents" &&
+  printf "#!/bin/sh\nGS_VERSION='0.3.1'\n" > "$T/rel/git-sync" &&
+  printf '# Changelog\n\n## Unreleased\n\n- Added a thing.\n\n## v0.3.1 (2026-01-02)\n\n- Older entry.\n' > "$T/rel/CHANGELOG.md" &&
+  printf -- '---\ncheck: test ! -e "%s/check-fails"\n---\n' "$T" > "$T/rel/docs/agents/git.md" &&
+  cp "$ROOT/release.sh" "$T/rel/release.sh" &&
+  git -C "$T/rel" add -A && git -C "$T/rel" commit -qm init &&
+  git -C "$T/rel" remote add origin "$T/rel-origin.git" &&
+  git -C "$T/rel" push -q origin develop && git -C "$T/rel" push -q origin develop:main &&
+  git -C "$T/rel" branch main && git -C "$T/rel" fetch -q origin
+}
+rel() { (cd "$T/rel" && sh release.sh "$@"); }
+# refs_state: everything a refused release must leave alone.
+refs_state() {
+  { git -C "$T/rel" for-each-ref; git -C "$T/rel-origin.git" for-each-ref; git -C "$T/rel" status --porcelain
+    cat "$T/rel/git-sync" "$T/rel/CHANGELOG.md"; } 2>&1
+}
+# rel_refuses MSG ARGS...: release.sh exits 1 with MSG on stderr and changes nothing.
+rel_refuses() {
+  local msg=$1 before rc; shift
+  before=$(refs_state)
+  rel "$@" >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 1 "exit status for: $msg" &&
+  assert_contains "$(cat "$T/err")" "$msg" &&
+  assert_eq "$(refs_state)" "$before" "state after: $msg"
+}
+test_release_bad_argument() {
+  make_release || return 1
+  local before; before=$(refs_state)
+  rel >/dev/null 2>&1; assert_eq $? 2 &&
+  rel huge >/dev/null 2>"$T/err"; assert_eq $? 2 &&
+  assert_contains "$(cat "$T/err")" "Usage:" &&
+  rel patch minor >/dev/null 2>&1; assert_eq $? 2 &&
+  assert_eq "$(refs_state)" "$before"
+}
+test_release_refuses_wrong_branch() {
+  make_release && git -C "$T/rel" checkout -q -b topic &&
+  rel_refuses "must run on develop" patch
+}
+test_release_refuses_dirty_tree() {
+  make_release && echo x >> "$T/rel/git-sync" &&
+  rel_refuses "not clean" patch
+}
+test_release_refuses_ahead_of_origin() {
+  make_release && git -C "$T/rel" commit -q --allow-empty -m ahead &&
+  rel_refuses "not in sync with origin/develop" patch
+}
+test_release_refuses_behind_origin() {
+  make_release && git -C "$T/rel" commit -q --allow-empty -m ahead &&
+  git -C "$T/rel" push -q origin develop && git -C "$T/rel" reset -q --hard HEAD~1 &&
+  rel_refuses "not in sync with origin/develop" patch
+}
+test_release_refuses_missing_unreleased() {
+  make_release && printf '# Changelog\n\n## v0.3.1 (2026-01-02)\n\n- Older entry.\n' > "$T/rel/CHANGELOG.md" &&
+  git -C "$T/rel" commit -qam nochangelog && git -C "$T/rel" push -q origin develop &&
+  rel_refuses "no '## Unreleased' section" patch
+}
+test_release_refuses_empty_unreleased() {
+  make_release && printf '# Changelog\n\n## Unreleased\n\n\n## v0.3.1 (2026-01-02)\n\n- Older entry.\n' > "$T/rel/CHANGELOG.md" &&
+  git -C "$T/rel" commit -qam empty && git -C "$T/rel" push -q origin develop &&
+  rel_refuses "section of CHANGELOG.md is empty" patch
+}
+test_release_refuses_failing_check() {
+  make_release && touch "$T/check-fails" &&
+  rel_refuses "the Check failed" patch
+}
+test_release_cuts_release() {
+  make_release || return 1
+  out=$(rel minor 2>&1) || { echo "$out"; return 1; }
+  assert_contains "$out" "Released git-sync v0.4.0" &&
+  assert_eq "$(git -C "$T/rel" log -1 --format=%s)" "release: git-sync v0.4.0" &&
+  assert_eq "$(sed -n "s/^GS_VERSION=//p" "$T/rel/git-sync")" "'0.4.0'" &&
+  assert_eq "$(git -C "$T/rel" cat-file -t v0.4.0)" tag &&
+  assert_eq "$(git -C "$T/rel" rev-parse v0.4.0^{commit})" "$(git -C "$T/rel" rev-parse develop)" &&
+  assert_eq "$(git -C "$T/rel" rev-parse main)" "$(git -C "$T/rel" rev-parse develop)" &&
+  for r in develop main; do
+    assert_eq "$(git -C "$T/rel-origin.git" rev-parse $r)" "$(git -C "$T/rel" rev-parse develop)" || return 1
+  done &&
+  assert_eq "$(git -C "$T/rel-origin.git" cat-file -t v0.4.0)" tag &&
+  assert_eq "$(git -C "$T/rel" status --porcelain)" "" &&
+  assert_contains "$(grep -n '' "$T/rel/CHANGELOG.md")" "3:## Unreleased" &&
+  assert_contains "$(sed -n 5p "$T/rel/CHANGELOG.md")" "## v0.4.0 ($(date +%Y-%m-%d))" &&
+  assert_contains "$(sed -n 7p "$T/rel/CHANGELOG.md")" "- Added a thing." &&
+  rel_refuses "the '## Unreleased' section of CHANGELOG.md is empty" patch
+}
+test_release_bumps_major_and_patch() {
+  make_release && rel patch >/dev/null 2>&1 && assert_eq "$(git -C "$T/rel" tag)" v0.3.2 &&
+  printf '# Changelog\n\n## Unreleased\n\n- more\n\n## v0.3.2 (2026-01-03)\n\n- x\n' > "$T/rel/CHANGELOG.md" &&
+  git -C "$T/rel" commit -qam more && git -C "$T/rel" push -q origin develop &&
+  rel major >/dev/null 2>&1 && assert_eq "$(git -C "$T/rel" tag | sort | tr '\n' ' ')" "v0.3.2 v1.0.0 "
+}
+test_release_verify() {
+  make_release && rel minor >/dev/null 2>&1 || return 1
+  out=$(rel --verify v0.4.0) && assert_contains "$out" "- Added a thing." &&
+  { rel --verify 0.4.0 >/dev/null 2>"$T/err"; assert_eq $? 1; } &&
+  assert_contains "$(cat "$T/err")" "not a release tag" &&
+  # version mismatch: a tag on a commit whose GS_VERSION differs
+  git -C "$T/rel" tag -a v0.9.0 -m x &&
+  { rel --verify v0.9.0 >/dev/null 2>"$T/err"; assert_eq $? 1; } &&
+  assert_contains "$(cat "$T/err")" "does not match GS_VERSION" &&
+  # matching version, but no changelog entry
+  sed "s/^GS_VERSION=.*/GS_VERSION='0.9.1'/" "$T/rel/git-sync" > "$T/g" && cp "$T/g" "$T/rel/git-sync" &&
+  git -C "$T/rel" commit -qam v091 && git -C "$T/rel" tag -a v0.9.1 -m x &&
+  { rel --verify v0.9.1 >/dev/null 2>"$T/err"; assert_eq $? 1; } &&
+  assert_contains "$(cat "$T/err")" "no non-empty entry for v0.9.1" &&
+  # an empty entry
+  printf '## v0.9.2 (2026-02-02)\n\n## v0.3.1 (2026-01-02)\n' >> "$T/rel/CHANGELOG.md" &&
+  sed "s/^GS_VERSION=.*/GS_VERSION='0.9.2'/" "$T/rel/git-sync" > "$T/g" && cp "$T/g" "$T/rel/git-sync" &&
+  git -C "$T/rel" commit -qam v092 && git -C "$T/rel" tag -a v0.9.2 -m x &&
+  { rel --verify v0.9.2 >/dev/null 2>&1; assert_eq $? 1; } &&
+  { rel --verify >/dev/null 2>&1; assert_eq $? 2; }
+}
 # --- runner ---
 if [ $# -gt 0 ]; then TESTS="$*"; else
   TESTS=$(grep -E '^test_[a-z0-9_]+\(\)' "$0" | sed 's/().*//')

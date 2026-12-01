@@ -19,6 +19,10 @@ sh install.sh                      # dev setup: this clone's git-sync to ${PREFI
 
 No build or lint step. Some completion tests need `zsh` and/or `expect` and skip without them.
 
+## Branches and releases
+
+Branch from and land on `develop` (the default branch); `main` moves only by release. `sh release.sh <major|minor|patch>` cuts a release (clean `develop` in sync with origin, non-empty `## Unreleased` in `CHANGELOG.md`, the Check passes); `release.sh` is POSIX `sh` like `git-sync`, tested only against local bare repos. Add a `CHANGELOG.md` line under `## Unreleased` for user-visible changes. `GS_VERSION` in `git-sync` is changed only by `release.sh`. See `docs/agents/git.md` and `docs/adr/`.
+
 ## Constraints
 
 - `git-sync` and `install.sh` are POSIX `sh` (`set -u`), with `local` as the only extension. No bashisms. Requires git >= 2.31; macOS tools only (`launchctl`, `osascript`, `shasum`, `route`; `install.sh` also `curl`, `tar`, `plutil`).
