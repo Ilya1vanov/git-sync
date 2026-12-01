@@ -1246,14 +1246,15 @@ help_cmd() {
   case "$1" in
     install) cat <<'EOF'
 Usage: git-sync install [<path>]
-       git-sync install -r <dir> [--watch]
+       git-sync install -r|-w|-rw <dir>
 
 Add a repo (default: the current one) to the sync list.
 
 Options:
-  -r         Add every repo directly inside <dir> (depth 1)
-  --watch    With -r: also add new clones in <dir> at every sync --all
-  -h, --help Show this help
+  -r, --root  Add every repo directly inside <dir> now (depth 1)
+  -w, --watch Watch <dir>: its repos, and new clones, are added at every sync
+              --all
+  -h, --help  Show this help
 EOF
     ;;
     uninstall) cat <<'EOF'
@@ -1269,13 +1270,13 @@ Options:
 EOF
     ;;
     list) cat <<'EOF'
-Usage: git-sync list [--watch]
+Usage: git-sync list [-w]
 
 List synced repos, watched roots and exclusions.
 
 Options:
-  --watch    Only the watched roots, one per line
-  -h, --help Show this help
+  -w, --watched Only the watched roots, one per line
+  -h, --help    Show this help
 EOF
     ;;
     status) cat <<'EOF'
@@ -1370,17 +1371,16 @@ cmd_install() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --) shift; break ;;
-      -r) root=1 ;;
-      --watch) watch=1 ;;
+      -r|--root) root=1 ;;
+      -w|--watch) watch=1 ;;
       *) usage_die install "unknown option: $1" ;;
     esac
     shift
   done
   [ $# -le 1 ] || usage_die install "too many arguments"
-  [ "$watch" = 0 ] || [ "$root" = 1 ] || usage_die install "--watch needs -r"
-  if [ "$root" = 1 ]; then
-    [ $# -eq 1 ] || usage_die install "-r needs <dir>"
-    install_root "$1" "$watch"
+  if [ "$root" = 1 ] || [ "$watch" = 1 ]; then
+    [ $# -eq 1 ] || usage_die install "--root and --watch need <dir>"
+    install_root "$1" "$root" "$watch"
     return
   fi
   local target=${1:-.} repo
@@ -1413,10 +1413,11 @@ install_unexclude() {
   log_msg INFO "install: $1 no longer excluded"
 }
 
-# install_root DIR WATCH: install the children of DIR; with WATCH=1, also add
-# DIR to the watched roots.
+# install_root DIR ROOT WATCH: with ROOT=1, install the children of DIR now;
+# with WATCH=1, add DIR to the watched roots (their repos then come with the
+# next sync --all, unless ROOT=1 installed them already).
 install_root() {
-  local dir rc=0 root_dir=$1 watch=$2
+  local dir rc=0 root_dir=$1 root=$2 watch=$3
   [ -d "$root_dir" ] || die "not a directory: $root_dir"
   if [ "$watch" = 0 ]; then
     install_children "$root_dir"
@@ -1424,7 +1425,7 @@ install_root() {
   fi
   dir=$(cd -P "$root_dir" && pwd) || die "cannot read $root_dir"
   # Also on an already-watched root, so a fresh clone is picked up right away.
-  install_children "$dir" 1 || rc=$?
+  [ "$root" = 0 ] || install_children "$dir" 1 || rc=$?
   if root_watched "$dir"; then
     echo "Already watched: $dir"
   else
@@ -1432,6 +1433,7 @@ install_root() {
     log_msg INFO "watch: $dir"
     echo "Watching: $dir"
   fi
+  [ "$root" = 1 ] || echo "Its repos are installed at the next 'git-sync sync --all'."
   return "$rc"
 }
 
@@ -1629,7 +1631,7 @@ cmd_list() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --) shift; break ;;
-      --watch) watch=1 ;;
+      -w|--watched) watch=1 ;;
       *) usage_die list "unknown option: $1" ;;
     esac
     shift

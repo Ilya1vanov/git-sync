@@ -25,7 +25,7 @@ add to `~/.zprofile`. Then add repos and start the agent:
 cd /path/to/repo
 git-sync install       # install the repo (repeat per repo)
 git-sync install -r ~/projects   # or: install every repo directly inside a folder
-git-sync install -r ~/projects --watch   # ...and future clones there too (see Watched roots)
+git-sync install -rw ~/projects   # ...and future clones there too (see Watched roots)
 git-sync start         # write the LaunchAgent and load it
 ```
 
@@ -118,7 +118,7 @@ Resolution order: per-repo value, then global value, then default. Inspect with
 | `log.maxSize` | no | `3M` | number with optional `K`/`M`/`G`, bytes if no unit |
 | `notify.enabled` | no | `false` | `true`, `false` |
 | `notify.events` | no | `blocked` | non-empty subset of `finished blocked` |
-| `sync.root` | no | unset | read-only: watched roots (managed by `install -r --watch`/`uninstall -r --watch`) |
+| `sync.root` | no | unset | read-only: watched roots (managed by `install -w`/`uninstall -r --watch`) |
 | `sync.exclude` | no | unset | read-only: excluded repos (managed by `uninstall`/`install`) |
 
 ```sh
@@ -130,7 +130,7 @@ git-sync config --unset sync.mode                 # revert to the next level
 
 `sync.repo` (the repo list), `sync.root` and `sync.exclude` are managed only
 by `install`/`uninstall`; `git-sync config` prints them but refuses to set them.
-`install -r <dir>` installs each immediate subdirectory of `<dir>` that is a
+`install -r <dir>` (`--root`) installs each immediate subdirectory of `<dir>` that is a
 git working tree (depth 1, hidden folders skipped); linked worktrees resolve to
 their main worktree, so they are counted as already installed. Excluded repos
 (see Watched roots) are skipped and counted in the summary
@@ -145,7 +145,8 @@ logged at WARN) and the next level applies.
 ## Watched roots
 
 ```sh
-git-sync install -r ~/projects --watch     # install the repos there now, and watch the folder
+git-sync install -w ~/projects             # watch the folder; its repos come at the next sync --all
+git-sync install -rw ~/projects            # install the repos there now, and watch the folder
 git-sync uninstall -r ~/projects --watch   # stop watching; installed repos stay
 ```
 
@@ -156,8 +157,10 @@ in the same run that installs it. The scan runs after taking the lock and
 before the offline check, so an offline skip still installs new repos and the
 next online run syncs them. `sync` and `sync <path>` never scan.
 
-- Watching a folder with no repos yet is fine. Watching it again installs any
-  new repos there right away and says it is already watched; the root is not
+- `install -w <dir>` only watches: it prints `Watching: <dir>` and a hint that
+  the repos are installed at the next `git-sync sync --all`.
+- Watching a folder with no repos yet is fine. Watching it again with `-r`
+  installs any new repos there right away and says it is already watched; the root is not
   added twice. Roots are stored as canonical absolute paths.
 - For 24 hours after a watch installs a repo, `status` shows a `new` note on it,
   also when the repo is blocked (`blocked by: ...; note: new`). Repos you
@@ -185,10 +188,10 @@ Only watch folders where you clone repos you trust.
 
 ```
 git-sync install [<path>]
-git-sync install -r <dir> [--watch]
+git-sync install -r|-w|-rw <dir>
 git-sync uninstall [<path>]
 git-sync uninstall -r <dir> --watch
-git-sync list [--watch]
+git-sync list [-w]
 git-sync status [<path>]
 git-sync status --all [--verbose] [--list-order]
 git-sync start
@@ -332,7 +335,7 @@ git-sync status --all -l   # keep sync-list order (default: blocked, error,
                            #   missing first, then the rest; combines with -v)
 git-sync list              # one line per repo: path, mode, last result, then
                            #   "Watched roots:" and "Excluded:" sections if any
-git-sync list --watch      # only the watched roots, one path per line
+git-sync list -w           # only the watched roots, one path per line
 ```
 
 Compact example:

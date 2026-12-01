@@ -21,24 +21,44 @@ __git_sync_roots() {
     while IFS= read -r r; do __git_sync_hint "$r" "watched root"; done
 }
 
-# __git_sync_root_args install|uninstall WORD...: hints for the words after "-r":
-# --watch until given, then a directory (install) or a watched root (uninstall).
+# __git_sync_install_args WORD...: hints for the words after "install". Typed
+# short flags and clusters (-r, -w, -rw) count as their long forms.
+__git_sync_install_args() {
+  local a root=0 watch=0 dir=0 dd=0
+  for a in "$@"; do
+    if [ "$dd" -eq 1 ]; then dir=1; continue; fi
+    case $a in
+      --) dd=1 ;;
+      --root) root=1 ;;
+      --watch) watch=1 ;;
+      --*) ;;
+      -*) case $a in *r*) root=1 ;; esac; case $a in *w*) watch=1 ;; esac ;;
+      *) dir=1 ;;
+    esac
+  done
+  if [ "$root" -eq 0 ] && [ "$watch" -eq 0 ]; then
+    [ "$dir" -eq 0 ] || return 0
+    __git_sync_hint --root "Install every repo directly inside <dir> now"
+    __git_sync_hint --watch "Watch <dir>: its repos are installed at every sync --all"
+    echo @dirs
+    return 0
+  fi
+  if [ "$root" -eq 0 ]; then __git_sync_hint --root "Install every repo directly inside <dir> now"; fi
+  if [ "$watch" -eq 0 ]; then __git_sync_hint --watch "Watch <dir>: its repos are installed at every sync --all"; fi
+  if [ "$dir" -eq 0 ]; then echo @dirs; fi
+}
+
+# __git_sync_root_args WORD...: hints for the words after "uninstall -r":
+# --watch until given, then a watched root.
 __git_sync_root_args() {
-  local cmd=$1 a watch=0 dir=0
-  shift
+  local a watch=0 dir=0
   for a in "$@"; do
     case $a in --watch) watch=1 ;; -*) ;; *) dir=1 ;; esac
   done
   if [ "$watch" -eq 0 ]; then
-    if [ "$cmd" = install ]; then
-      __git_sync_hint --watch "Also install future clones in <dir>"
-    else
-      __git_sync_hint --watch "Stop watching <dir>"
-    fi
+    __git_sync_hint --watch "Stop watching <dir>"
   fi
-  if [ "$dir" -eq 0 ]; then
-    if [ "$cmd" = install ]; then echo @dirs; else __git_sync_roots; fi
-  fi
+  if [ "$dir" -eq 0 ]; then __git_sync_roots; fi
 }
 
 # __git_sync_keys: settable config keys (sync.repo, sync.root and sync.exclude
@@ -125,17 +145,12 @@ __git_sync_hints() {
   cmd=$1; shift
   case $cmd in
     install)
-      if [ $# -eq 0 ]; then
-        __git_sync_hint -r "Add every repo directly inside <dir>"
-        echo @dirs
-      elif [ "$1" = -r ]; then
-        shift; __git_sync_root_args install "$@"
-      fi ;;
+      __git_sync_install_args "$@" ;;
     uninstall)
       if [ $# -eq 0 ]; then
         __git_sync_repos
       elif [ "$1" = -r ]; then
-        shift; __git_sync_root_args uninstall "$@"
+        shift; __git_sync_root_args "$@"
       fi ;;
     sync)
       if [ $# -eq 0 ]; then
@@ -178,7 +193,7 @@ __git_sync_hints() {
         __git_sync_values "$key"
       fi ;;
     list)
-      if [ $# -eq 0 ]; then __git_sync_hint --watch "Only the watched roots"; fi ;;
+      if [ $# -eq 0 ]; then __git_sync_hint --watched "Only the watched roots"; fi ;;
     notifications)
       if [ $# -eq 0 ]; then
         __git_sync_hint enable "Turn notifications on"

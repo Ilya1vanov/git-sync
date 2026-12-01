@@ -1772,7 +1772,7 @@ test_status_local_linked_worktree() {
   assert_contains "$out" "  result:        never"
 }
 test_status_local_watched_root() {
-  make_repos && mkdir "$T/p" && gs install -r "$T/p" --watch >/dev/null &&
+  make_repos && mkdir "$T/p" && gs install -rw "$T/p" >/dev/null &&
   git clone -q "$T/remote.git" "$T/p/x" && quiet "$GS" sync --all &&
   cd "$T/p/x" && out=$(gs status) &&
   assert_eq "$(printf '%s\n' "$out" | sed -n 1p)" "$T/p/x" &&
@@ -1783,12 +1783,12 @@ test_status_local_not_installed() {
   assert_eq "$out" "$(printf '%s\nnot installed (run '"'git-sync install'"')' "$WORK")"
 }
 test_status_local_pending_watch_install() {
-  make_repos && touch "$T/loaded" && mkdir "$T/p" && gs install -r "$T/p" --watch >/dev/null &&
+  make_repos && touch "$T/loaded" && mkdir "$T/p" && gs install -rw "$T/p" >/dev/null &&
   git clone -q "$T/remote.git" "$T/p/x" && cd "$T/p/x" && out=$(gs status) &&
   assert_eq "$out" "$(printf '%s\nwatched (%s), not installed yet: the next '"'sync --all'"' installs it' "$T/p/x" "$T/p")"
 }
 test_status_local_excluded() {
-  make_repos && mkdir "$T/p" && gs install -r "$T/p" --watch >/dev/null &&
+  make_repos && mkdir "$T/p" && gs install -rw "$T/p" >/dev/null &&
   git clone -q "$T/remote.git" "$T/p/x" && gs install "$T/p/x" >/dev/null &&
   gs uninstall "$T/p/x" >/dev/null && cd "$T/p/x" && out=$(gs status) &&
   assert_eq "$out" "$(printf '%s\nexcluded from watched root %s (run '"'git-sync install'"' to add it back)' "$T/p/x" "$T/p")" &&
@@ -1811,7 +1811,7 @@ test_status_local_exit_zero_and_home_not_created() {
   assert_no_file "$GIT_SYNC_HOME" && gs status --all >/dev/null && assert_no_file "$GIT_SYNC_HOME"
 }
 test_status_local_states_full_paths_with_spaces_and_colons() {
-  make_repos && touch "$T/loaded" && R="$T/ro ot: a" && mkdir "$R" && gs install -r "$R" --watch >/dev/null &&
+  make_repos && touch "$T/loaded" && R="$T/ro ot: a" && mkdir "$R" && gs install -rw "$R" >/dev/null &&
   git clone -q "$T/remote.git" "$R/pend: 1" && git clone -q "$T/remote.git" "$R/exc: 2" &&
   gs install "$R/exc: 2" >/dev/null && gs uninstall "$R/exc: 2" >/dev/null &&
   out=$(gs status "$R/pend: 1") &&
@@ -1824,7 +1824,7 @@ test_status_local_states_full_paths_with_spaces_and_colons() {
   out=$(gs status "$R/exc: 2") && assert_contains "$out" "  watched root:  $R"
 }
 test_status_local_excluded_beats_pending_watch_install() {
-  make_repos && mkdir "$T/p" && gs install -r "$T/p" --watch >/dev/null &&
+  make_repos && mkdir "$T/p" && gs install -rw "$T/p" >/dev/null &&
   git clone -q "$T/remote.git" "$T/p/x" &&
   assert_contains "$(gs status "$T/p/x")" "watched ($T/p), not installed yet" &&
   gs install "$T/p/x" >/dev/null && gs uninstall "$T/p/x" >/dev/null &&
@@ -1832,14 +1832,14 @@ test_status_local_excluded_beats_pending_watch_install() {
   assert_not_contains "$out" "not installed yet"
 }
 test_status_local_listed_beats_excluded() {
-  make_repos && mkdir "$T/p" && gs install -r "$T/p" --watch >/dev/null &&
+  make_repos && mkdir "$T/p" && gs install -rw "$T/p" >/dev/null &&
   git clone -q "$T/remote.git" "$T/p/x" && gs install "$T/p/x" >/dev/null &&
   out=$(gs status "$T/p/x") && assert_contains "$out" "  result:        never" &&
   assert_not_contains "$out" "excluded"
 }
 test_status_local_warnings() {
   make_repos && mkdir "$T/p" && gs install "$WORK" >/dev/null &&
-  gs install -r "$T/p" --watch >/dev/null && git clone -q "$T/remote.git" "$T/p/x" &&
+  gs install -rw "$T/p" >/dev/null && git clone -q "$T/remote.git" "$T/p/x" &&
   git clone -q "$T/remote.git" "$T/n" || return 1
   # agent not loaded: listed and pending watch install
   assert_contains "$(gs status "$WORK")" "agent not loaded" &&
@@ -1957,27 +1957,61 @@ excludes() { git config -f "$GIT_SYNC_HOME/config" --get-all sync.exclude; }
 test_watch_install_adds_root() {
   make_repos && mkdir "$T/pro: jects" &&
   git clone -q "$T/remote.git" "$T/pro: jects/a" &&
-  out=$(gs install -r "$T/pro: jects" --watch) &&
+  out=$(gs install -rw "$T/pro: jects") &&
   assert_contains "$out" "Installed: $T/pro: jects/a" &&
   assert_contains "$out" "Watching: $T/pro: jects" &&
   assert_eq "$(roots)" "$T/pro: jects" &&
   assert_eq "$(gs config sync.root)" "$T/pro: jects"
 }
+test_install_flag_forms() {
+  make_repos && mkdir "$T/p" "$T/q" "$T/r" "$T/s" &&
+  git clone -q "$T/remote.git" "$T/p/a" && git clone -q "$T/remote.git" "$T/q/a" &&
+  git clone -q "$T/remote.git" "$T/r/a" && git clone -q "$T/remote.git" "$T/s/a" &&
+  out=$(gs install --root "$T/p") && assert_contains "$out" "Installed: $T/p/a" &&
+  assert_eq "$(roots)" "" &&
+  out=$(gs install -w "$T/q") &&
+  assert_contains "$out" "Watching: $T/q" &&
+  assert_contains "$out" "Its repos are installed at the next 'git-sync sync --all'." &&
+  assert_not_contains "$out" "Installed:" &&
+  assert_not_contains "$(gs list)" "$T/q/a" &&
+  out=$(gs install --watch "$T/q") && assert_contains "$out" "Already watched: $T/q" &&
+  assert_contains "$out" "next 'git-sync sync --all'" &&
+  gs sync --all >/dev/null 2>&1; assert_contains "$(gs list)" "$T/q/a" &&
+  out=$(gs install -wr "$T/r") && assert_contains "$out" "Installed: $T/r/a" &&
+  assert_contains "$out" "Watching: $T/r" && assert_not_contains "$out" "next 'git-sync sync" &&
+  out=$(gs install "$T/s" -r -w) && assert_contains "$out" "Installed: $T/s/a" &&
+  assert_contains "$out" "Watching: $T/s" &&
+  assert_eq "$(roots)" "$(printf '%s\n%s\n%s' "$T/q" "$T/r" "$T/s")"
+}
+test_install_flags_need_dir() {
+  { gs install -w 2>"$T/err"; assert_eq $? 2; } &&
+  assert_contains "$(cat "$T/err")" "git-sync install: " &&
+  { gs install -rw 2>/dev/null; assert_eq $? 2; } &&
+  { gs install --watch 2>/dev/null; assert_eq $? 2; } &&
+  assert_eq "$(roots)" ""
+}
+test_list_watched_flag() {
+  mkdir "$T/p: q" && gs install -w "$T/p: q" >/dev/null &&
+  assert_eq "$(gs list --watched)" "$T/p: q" &&
+  assert_eq "$(gs list -w)" "$T/p: q" &&
+  { gs list --watch 2>"$T/err"; assert_eq $? 2; } &&
+  assert_contains "$(cat "$T/err")" "git-sync list: unknown option: --watch"
+}
 test_watch_empty_folder_and_already_watched() {
   mkdir "$T/empty" && ln -s "$T/empty" "$T/link" &&
-  out=$(gs install -r "$T/empty" --watch) &&
+  out=$(gs install -rw "$T/empty") &&
   assert_contains "$out" "Watching: $T/empty" &&
   make_repos && git clone -q "$T/remote.git" "$T/empty/new" &&
-  out=$(cd "$T" && gs install -r link/ --watch) &&
+  out=$(cd "$T" && gs install -rw link/) &&
   assert_contains "$out" "Installed: $T/empty/new" &&
   assert_contains "$out" "Already watched: $T/empty" && assert_not_contains "$out" "Watching:" &&
   assert_eq "$(roots)" "$T/empty" &&
-  { gs install -r "$T/nope" --watch 2>/dev/null; assert_eq $? 1; } &&
+  { gs install -rw "$T/nope" 2>/dev/null; assert_eq $? 1; } &&
   { gs install -r "$T/empty" --bogus 2>/dev/null; assert_eq $? 2; } &&
   assert_eq "$(roots)" "$T/empty"
 }
 test_config_root_exclude_read_only() {
-  mkdir "$T/p" && gs install -r "$T/p" --watch >/dev/null &&
+  mkdir "$T/p" && gs install -rw "$T/p" >/dev/null &&
   assert_eq "$(gs config sync.root)" "$T/p" &&
   { gs config sync.exclude >/dev/null; assert_eq $? 1; } &&
   { gs config --global sync.root /x 2>"$T/err"; assert_eq $? 2; } &&
@@ -1987,7 +2021,7 @@ test_config_root_exclude_read_only() {
   assert_not_contains "$(gs config)" "sync.root" && assert_eq "$(roots)" "$T/p"
 }
 test_watch_scan_installs_and_syncs_new_clone() {
-  make_repos && mkdir "$T/a: b" && gs install -r "$T/a: b" --watch >/dev/null &&
+  make_repos && mkdir "$T/a: b" && gs install -rw "$T/a: b" >/dev/null &&
   git clone -q "$T/remote.git" "$T/a: b/new c" && push_commit main m2 &&
   out=$(gs sync --all) &&
   assert_contains "$out" "$T/a: b/new c: ok" &&
@@ -1999,12 +2033,12 @@ test_watch_scan_installs_and_syncs_new_clone() {
 }
 test_watch_sync_path_does_not_scan() {
   make_repos && gs install "$WORK" >/dev/null && mkdir "$T/p" &&
-  gs install -r "$T/p" --watch >/dev/null && git clone -q "$T/remote.git" "$T/p/x" &&
+  gs install -rw "$T/p" >/dev/null && git clone -q "$T/remote.git" "$T/p/x" &&
   (cd "$WORK" && gs sync >/dev/null) && gs sync "$WORK" >/dev/null &&
   assert_eq "$(git config -f "$GIT_SYNC_HOME/config" --get-all sync.repo)" "$WORK"
 }
 test_watch_offline_skip_still_installs() {
-  make_repos && mkdir "$T/p" && gs install -r "$T/p" --watch >/dev/null &&
+  make_repos && mkdir "$T/p" && gs install -rw "$T/p" >/dev/null &&
   git clone -q "$T/remote.git" "$T/p/x" && touch "$T/offline" &&
   { gs sync --all >/dev/null 2>&1; assert_eq $? 1; } &&
   assert_eq "$(git config -f "$GIT_SYNC_HOME/config" --get-all sync.repo)" "$T/p/x" &&
@@ -2013,7 +2047,7 @@ test_watch_offline_skip_still_installs() {
 }
 test_watch_uninstall_excludes_until_install() {
   make_repos && mkdir "$T/p: q" && git clone -q "$T/remote.git" "$T/p: q/x y" &&
-  gs install -r "$T/p: q" --watch >/dev/null &&
+  gs install -rw "$T/p: q" >/dev/null &&
   out=$(gs uninstall "$T/p: q/x y") && assert_contains "$out" "Uninstalled: $T/p: q/x y" &&
   assert_eq "$(excludes)" "$T/p: q/x y" &&
   rm -rf "$T/p: q/x y" && git clone -q "$T/remote.git" "$T/p: q/x y" &&
@@ -2030,7 +2064,7 @@ test_watch_uninstall_excludes_until_install() {
 test_watch_unwatch_keeps_repos_and_exclusions() {
   make_repos && mkdir "$T/p: q" && ln -s "$T/p: q" "$T/l" &&
   git clone -q "$T/remote.git" "$T/p: q/a" && git clone -q "$T/remote.git" "$T/p: q/b" &&
-  gs install -r "$T/p: q" --watch >/dev/null && gs uninstall "$T/p: q/b" >/dev/null &&
+  gs install -rw "$T/p: q" >/dev/null && gs uninstall "$T/p: q/b" >/dev/null &&
   out=$(gs uninstall -r "$T/l" --watch) && assert_eq "$out" "Unwatched: $T/p: q" &&
   assert_eq "$(roots)" "" && assert_eq "$(excludes)" "$T/p: q/b" &&
   git clone -q "$T/remote.git" "$T/p: q/c" && gs sync --all >/dev/null &&
@@ -2038,12 +2072,12 @@ test_watch_unwatch_keeps_repos_and_exclusions() {
   { gs uninstall -r "$T/p: q" --watch 2>"$T/err"; assert_eq $? 1; } &&
   assert_contains "$(cat "$T/err")" "not a watched root: $T/p: q" &&
   { gs uninstall -r "$T/p: q" 2>/dev/null; assert_eq $? 2; } &&
-  gs install -r "$T/p: q" --watch >/dev/null && rm -rf "$T/p: q" &&
+  gs install -rw "$T/p: q" >/dev/null && rm -rf "$T/p: q" &&
   gs uninstall -r "$T/p: q/" --watch >/dev/null && assert_eq "$(roots)" ""
 }
 test_watch_missing_root_warns() {
   make_repos && gs install "$WORK" >/dev/null && mkdir "$T/p q" &&
-  gs install -r "$T/p q" --watch >/dev/null && rmdir "$T/p q" &&
+  gs install -rw "$T/p q" >/dev/null && rmdir "$T/p q" &&
   gs sync --all >/dev/null 2>"$T/err" &&
   assert_eq "$(cat "$T/err")" "git-sync: warning: watched root missing or unreadable: $T/p q" &&
   gs sync --all --job >/dev/null 2>"$T/err" && assert_eq "$(cat "$T/err")" "" &&
@@ -2053,7 +2087,7 @@ test_watch_missing_root_warns() {
 }
 test_watch_bad_child_skipped() {
   make_repos && mkdir -p "$T/p/bad" && echo "gitdir: $T/nope" > "$T/p/bad/.git" &&
-  gs install -r "$T/p" --watch >/dev/null 2>&1; git clone -q "$T/remote.git" "$T/p/good" &&
+  gs install -rw "$T/p" >/dev/null 2>&1; git clone -q "$T/remote.git" "$T/p/good" &&
   gs sync --all >/dev/null 2>"$T/err" && gs sync --all >/dev/null 2>&1 &&
   assert_eq "$(cat "$T/err")" "" &&
   assert_eq "$(git config -f "$GIT_SYNC_HOME/config" --get-all sync.repo)" "$T/p/good" &&
@@ -2061,7 +2095,7 @@ test_watch_bad_child_skipped() {
 }
 test_watch_list_sections() {
   make_repos && mkdir "$T/p" "$T/q r" && git clone -q "$T/remote.git" "$T/p/a" &&
-  gs install -r "$T/p" --watch >/dev/null && gs install -r "$T/q r" --watch >/dev/null &&
+  gs install -rw "$T/p" >/dev/null && gs install -rw "$T/q r" >/dev/null &&
   assert_eq "$(gs list)" "$(printf '%s\n\n%s\n%s\n%s' "$T/p/a  fast-forward  never" "Watched roots:" "  $T/p" "  $T/q r")" &&
   gs uninstall "$T/p/a" >/dev/null &&
   assert_eq "$(gs list)" "$(printf '%s\n\n%s\n%s\n%s\n\n%s\n%s' "No repos." "Watched roots:" "  $T/p" "  $T/q r" "Excluded:" "  $T/p/a")" &&
@@ -2070,15 +2104,15 @@ test_watch_list_sections() {
 }
 test_list_watch_only_roots() {
   make_repos && gs install "$WORK" >/dev/null &&
-  out=$(gs list --watch) && assert_eq "$out" "" &&
-  mkdir "$T/p: q" "$T/r" && gs install -r "$T/p: q" --watch >/dev/null && gs install -r "$T/r" --watch >/dev/null &&
-  assert_eq "$(gs list --watch)" "$(printf '%s\n%s' "$T/p: q" "$T/r")" &&
+  out=$(gs list -w) && assert_eq "$out" "" &&
+  mkdir "$T/p: q" "$T/r" && gs install -rw "$T/p: q" >/dev/null && gs install -rw "$T/r" >/dev/null &&
+  assert_eq "$(gs list -w)" "$(printf '%s\n%s' "$T/p: q" "$T/r")" &&
   { gs list --bogus 2>"$T/err"; assert_eq $? 2; } &&
   assert_contains "$(cat "$T/err")" "git-sync list: unknown option: --bogus"
 }
 test_watch_new_note_24h() {
   make_repos && gs install "$WORK" >/dev/null && mkdir "$T/p" &&
-  gs install -r "$T/p" --watch >/dev/null && git clone -q "$T/remote.git" "$T/p/x" &&
+  gs install -rw "$T/p" >/dev/null && git clone -q "$T/remote.git" "$T/p/x" &&
   touch "$T/offline" && quiet "$GS" sync --all && rm "$T/offline" &&
   assert_contains "$(gs status --all)" "$(printf 'pending  never          %s\n%24snote: new' "$T/p/x" '')" &&
   gs sync --all >/dev/null && gs sync --all >/dev/null &&
@@ -2093,13 +2127,13 @@ test_watch_new_note_24h() {
   assert_not_contains "$(gs status --all)" "note: new" && assert_not_contains "$(gs status --all -v)" "new"
 }
 test_watch_new_note_when_blocked() {
-  make_repos && mkdir "$T/p" && gs install -r "$T/p" --watch >/dev/null &&
+  make_repos && mkdir "$T/p" && gs install -rw "$T/p" >/dev/null &&
   git clone -q "$T/remote.git" "$T/p/x" && git -C "$T/p/x" remote add dead "$T/nope.git" &&
   quiet "$GS" sync --all &&
   assert_contains "$(gs status --all)" "$(printf '%24sblocked by: fetch-failed:dead; note: new' '')"
 }
 test_watch_install_time_not_taken_from_other_fields() {
-  make_repos && mkdir "$T/p" && gs install -r "$T/p" --watch >/dev/null &&
+  make_repos && mkdir "$T/p" && gs install -rw "$T/p" >/dev/null &&
   git clone -q "$T/remote.git" "$T/p/x" && gs sync --all >/dev/null &&
   wi=$(sget "$T/p/x" watchInstalled) &&
   git config -f "$(sf_of "$T/p/x")" --add status.note "x: path/watchInstalled = garbage" &&
@@ -2108,14 +2142,14 @@ test_watch_install_time_not_taken_from_other_fields() {
 }
 test_uninstall_duplicate_listing() {
   make_repos && mkdir "$T/p" && git clone -q "$T/remote.git" "$T/p/x" &&
-  gs install -r "$T/p" --watch >/dev/null &&
+  gs install -rw "$T/p" >/dev/null &&
   git config -f "$GIT_SYNC_HOME/config" --add sync.repo "$T/p/x" &&
   out=$(gs uninstall "$T/p/x") && assert_contains "$out" "Uninstalled: $T/p/x" &&
   assert_eq "$(git config -f "$GIT_SYNC_HOME/config" --get-all sync.repo)" "" &&
   assert_eq "$(excludes)" "$T/p/x"
 }
 test_watch_uninstall_outside_root_no_exclusion() {
-  make_repos && mkdir -p "$T/p/deep" && gs install -r "$T/p" --watch >/dev/null &&
+  make_repos && mkdir -p "$T/p/deep" && gs install -rw "$T/p" >/dev/null &&
   git clone -q "$T/remote.git" "$T/p/deep/x" && gs install "$T/p/deep/x" >/dev/null &&
   gs install "$WORK" >/dev/null && gs uninstall "$WORK" >/dev/null && gs uninstall "$T/p/deep/x" >/dev/null &&
   assert_eq "$(excludes)" ""
@@ -2124,7 +2158,7 @@ test_watch_linked_worktrees() {
   make_repos && mkdir "$T/p" "$T/q" &&
   git -C "$WORK" worktree add -q "$T/p/work-wt" -b f1 &&
   git clone -q "$T/remote.git" "$T/q/m" && git -C "$T/q/m" worktree add -q "$T/q/m-wt" -b f2 &&
-  gs install -r "$T/p" --watch >/dev/null 2>&1 && gs install -r "$T/q" --watch >/dev/null 2>&1 &&
+  gs install -rw "$T/p" >/dev/null 2>&1 && gs install -rw "$T/q" >/dev/null 2>&1 &&
   assert_eq "$(git config -f "$GIT_SYNC_HOME/config" --get-all sync.repo | sort)" "$(printf '%s\n%s' "$T/q/m" "$WORK" | sort)" &&
   gs uninstall "$WORK" >/dev/null && gs uninstall "$T/q/m" >/dev/null &&
   assert_eq "$(excludes | sort)" "$(printf '%s\n%s' "$T/q/m" "$WORK" | sort)" &&
@@ -2133,7 +2167,7 @@ test_watch_linked_worktrees() {
 }
 test_watch_symlinked_child_excluded() {
   make_repos && mkdir "$T/p q" && ln -s "$WORK" "$T/p q/link" &&
-  gs install -r "$T/p q" --watch >/dev/null &&
+  gs install -rw "$T/p q" >/dev/null &&
   assert_eq "$(git config -f "$GIT_SYNC_HOME/config" --get-all sync.repo)" "$WORK" &&
   out=$(gs uninstall "$WORK") && assert_contains "$out" "Excluded from watched root $T/p q" &&
   assert_eq "$(excludes)" "$WORK" &&
@@ -2221,16 +2255,26 @@ test_hints_commands() {
   assert_not_contains "$out" "__sync-one"
 }
 test_hints_install() {
-  assert_eq "$(hints install)" "$(printf -- '-r\tAdd every repo directly inside <dir>\n@dirs')" &&
-  assert_eq "$(hints install -r)" "$(printf -- '--watch\tAlso install future clones in <dir>\n@dirs')" &&
+  local r w
+  r=$(printf -- '--root\tInstall every repo directly inside <dir> now')
+  w=$(printf -- '--watch\tWatch <dir>: its repos are installed at every sync --all')
+  assert_eq "$(hints install)" "$(printf '%s\n%s\n@dirs' "$r" "$w")" &&
+  assert_eq "$(hints install -r)" "$(printf '%s\n@dirs' "$w")" &&
+  assert_eq "$(hints install --root)" "$(printf '%s\n@dirs' "$w")" &&
+  assert_eq "$(hints install -w)" "$(printf '%s\n@dirs' "$r")" &&
   assert_eq "$(hints install some/dir)" "" &&
-  assert_eq "$(hints install -r some/dir)" "$(printf -- '--watch\tAlso install future clones in <dir>')" &&
+  assert_eq "$(hints install -r some/dir)" "$w" &&
+  assert_eq "$(hints install -w some/dir)" "$r" &&
+  assert_eq "$(hints install some/dir -r)" "$w" &&
   assert_eq "$(hints install -r --watch)" "@dirs" &&
+  assert_eq "$(hints install -rw)" "@dirs" &&
+  assert_eq "$(hints install -wr)" "@dirs" &&
+  assert_eq "$(hints install -rw some/dir)" "" &&
   assert_eq "$(hints install -r some/dir --watch)" ""
 }
 test_hints_uninstall_watch() {
   assert_eq "$(hints uninstall -r 2>&1)" "$(printf -- '--watch\tStop watching <dir>')" &&
-  mkdir "$T/p: q" && gs install -r "$T/p: q" --watch >/dev/null &&
+  mkdir "$T/p: q" && gs install -rw "$T/p: q" >/dev/null &&
   assert_eq "$(hints uninstall -r)" "$(printf -- '--watch\tStop watching <dir>\n%s\twatched root' "$T/p: q")" &&
   assert_eq "$(hints uninstall -r --watch)" "$(printf '%s\twatched root' "$T/p: q")" &&
   assert_eq "$(hints uninstall -r "$T/p: q")" "$(printf -- '--watch\tStop watching <dir>')" &&
@@ -2283,8 +2327,9 @@ test_hints_keys_match_cli() {
 test_hints_notifications() {
   assert_eq "$(hints notifications | cut -f1 | tr '\n' ' ')" "enable disable " &&
   assert_eq "$(hints notifications enable)" "" &&
-  assert_eq "$(hints list)" "$(printf -- '--watch\tOnly the watched roots')" &&
-  assert_eq "$(hints list --watch)" ""
+  assert_eq "$(hints list)" "$(printf -- '--watched\tOnly the watched roots')" &&
+  assert_eq "$(hints list --watched)" "" &&
+  assert_eq "$(hints list -w)" ""
 }
 test_hints_zsh_parity() {
   command -v zsh >/dev/null || { echo "    (skipped: no zsh)" >&2; return 0; }
@@ -2309,7 +2354,7 @@ test_bash_complete_words() {
 }
 test_bash_complete_install_dirs() {
   assert_eq "$(bash_complete git-sync install "")" "" &&
-  assert_eq "$(bash_complete git-sync install -)" "-r" &&
+  assert_eq "$(bash_complete git-sync install --r)" "--root" &&
   assert_eq "$(bash_complete git-sync install -r "")" ""
 }
 test_bash_complete_paths() {
@@ -2341,13 +2386,13 @@ test_zsh_complete_frontend() {
   assert_contains "$(zsh_complete git-sync st)" "describe status:Show sync status of this repo, or all with --all" &&
   assert_eq "$(zsh_complete git-sync uninstall "")" "describe $T/a\\:b c:registered repo" &&
   out=$(zsh_complete git-sync install "") &&
-  assert_contains "$out" "describe -r:Add every repo directly inside <dir>" &&
+  assert_contains "$out" "describe --root:Install every repo directly inside <dir> now" &&
   assert_contains "$out" "files -/" &&
-  assert_eq "$(zsh_complete git-sync install -r "")" "$(printf '%s\n%s' "describe --watch:Also install future clones in <dir>" "files -/")" &&
+  assert_eq "$(zsh_complete git-sync install -r "")" "$(printf '%s\n%s' "describe --watch:Watch <dir>: its repos are installed at every sync --all" "files -/")" &&
   assert_eq "$(zsh_complete git-sync config sync.period "")" "message number with optional s/m/h, at least 60s (e.g. 20m)" &&
   assert_contains "$(zsh_complete git-sync config "")" "sync.fetchTimeout:" &&
   assert_eq "$(zsh_complete git-sync config sync.fetchTimeout "")" "message number with optional s/m/h, 30s to 1h (e.g. 5m)" &&
-  assert_eq "$(zsh_complete git-sync list "")" "describe --watch:Only the watched roots"
+  assert_eq "$(zsh_complete git-sync list "")" "describe --watched:Only the watched roots"
 }
 test_zsh_tab_inserts() {
   command -v zsh >/dev/null && command -v expect >/dev/null || { echo "    (skipped: no zsh or expect)" >&2; return 0; }
