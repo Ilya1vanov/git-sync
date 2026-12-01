@@ -537,16 +537,16 @@ test_sync_all_no_repos() {
 }
 test_sync_all_no_repos_starts_no_worker() {
   # A GNU-like xargs runs the command once, without arguments, on empty input.
-  mkdir "$T/gnubin" && cat > "$T/gnubin/xargs" <<'EOF' &&
+  real_xargs=$(command -v xargs) && mkdir "$T/gnubin" && cat > "$T/gnubin/xargs" <<EOF &&
 #!/bin/sh
-buf=$(mktemp) || exit 1
-cat > "$buf"
-if [ -s "$buf" ]; then exec /usr/bin/xargs "$@" < "$buf"; fi
-rm -f "$buf"
-while [ $# -gt 0 ]; do
-  case $1 in -0) shift ;; -n|-P) shift 2 ;; *) break ;; esac
+buf=\$(mktemp) || exit 1
+cat > "\$buf"
+if [ -s "\$buf" ]; then exec '$real_xargs' "\$@" < "\$buf"; fi
+rm -f "\$buf"
+while [ \$# -gt 0 ]; do
+  case \$1 in -0) shift ;; -n|-P) shift 2 ;; *) break ;; esac
 done
-exec "$@"
+exec "\$@"
 EOF
   chmod +x "$T/gnubin/xargs" || return 1
   out=$(PATH="$T/gnubin:$PATH" "$GS" sync --all --job 2>&1); rc=$?
@@ -3004,7 +3004,7 @@ test_update_interrupt_reaps_lookup_and_cleans_up() {
     pid=$!
     set +m
     poll 100 'fetches 1' || { echo "    never ready ($sig)"; kill -KILL -"$pid"; return 1; }
-    if [ "$sig" = INT ]; then kill -INT -"$pid"; else kill -TERM $(pgrep -f "$T/b in/git-sync update" | head -n 1); fi
+    if [ "$sig" = INT ]; then kill -INT -"$pid"; else kill -TERM $(pgrep -o -f "$T/b in/git-sync update"); fi
     poll 80 '! kill -0 "$pid" 2>/dev/null' || { echo "    still alive after $sig"; kill -KILL -"$pid"; return 1; }
     wait "$pid" 2>/dev/null
     poll 30 '[ -z "$(marked $TO)" ]' || { echo "    leaked: $(marked $TO | tr '\n' ' ')"; kill -KILL $(marked $TO); return 1; }
