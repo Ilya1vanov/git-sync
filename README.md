@@ -77,7 +77,7 @@ sends nothing about you or your repos. `git-sync config --global update.check
 false` stops all automatic lookups; `update` is then the only time git-sync
 contacts GitHub on its own.
 
-Re-running the setup line also updates. It prints `git-sync changed <old> → <new>`, or
+Re-running the setup line also updates. It prints `git-sync updated <old> → <new>`, or
 `git-sync <version> is up to date (reinstalled)` when nothing changed (the
 files are still rewritten, which repairs a deleted completion file). A loaded
 agent is reloaded onto the new copy; an agent that is not loaded stays off.

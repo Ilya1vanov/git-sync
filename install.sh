@@ -61,7 +61,7 @@ main() {
     echo "Set up git-sync $new in $bin and $hints"
   elif [ "$old" = "$new" ]; then
     echo "git-sync ${new%% *} is up to date (reinstalled)"
-  elif [ "$mode" = oneliner ] && is_release_ref "${GIT_SYNC_REF:-}" && is_newer "$new" "$old"; then
+  elif [ "$mode" = oneliner ] && is_release_ref "${GIT_SYNC_REF:-main}" && is_newer "$new" "$old"; then
     echo "git-sync updated $old → $new"
   else
     echo "git-sync changed $old → $new"
@@ -86,9 +86,9 @@ main() {
   echo "Next: run 'git-sync install' inside a repo, then 'git-sync start'."
 }
 
-# is_release_ref REF: REF is a release tag vN.N.N.
+# is_release_ref REF: REF is a release tag vN.N.N, or main (which moves only by release).
 is_release_ref() {
-  printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+  [ "$1" = main ] || printf '%s\n' "$1" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
 }
 
 # is_newer A B: A and B are versions N.N.N and A is the newer one.

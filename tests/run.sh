@@ -247,7 +247,7 @@ test_install_sh_rerun_messages() {
   sed "s/^GS_VERSION=.*/GS_VERSION='9.9.9'/" "$T/src/git-sync" > "$T/src/g" && mv "$T/src/g" "$T/src/git-sync" &&
   git -C "$T/src" commit -qam next &&
   git -C "$T/src" archive --prefix=git-sync-main/ -o "$T/archive.tar.gz" HEAD &&
-  assert_contains "$(oneliner)" "git-sync changed $a → 9.9.9" &&
+  assert_contains "$(oneliner)" "git-sync updated $a → 9.9.9" &&
   git -C "$T/src" archive --prefix=git-sync-old/ -o "$T/archive.tar.gz" HEAD~1 &&
   assert_contains "$(GIT_SYNC_REF=old oneliner)" "git-sync changed 9.9.9 → $a"
 }
@@ -2450,7 +2450,7 @@ test_install_sh_reports_updated_only_for_a_newer_release_tag() {
   assert_contains "$(setup_version 1.10.0 v1.10.0)" "git-sync updated 1.2.0 → 1.10.0" &&
   assert_contains "$(setup_version 1.2.0 v1.2.0)" "git-sync changed 1.10.0 → 1.2.0" &&
   assert_contains "$(setup_version 2.0.0 v2-experiment)" "git-sync changed 1.2.0 → 2.0.0" &&
-  assert_contains "$(setup_version 2.1.0 main)" "git-sync changed 2.0.0 → 2.1.0" &&
+  assert_contains "$(setup_version 2.1.0 main)" "git-sync updated 2.0.0 → 2.1.0" &&
   assert_contains "$(setup_version 2.1.0 v2.1.0)" "git-sync 2.1.0 is up to date (reinstalled)"
 }
 test_update_failed_lookup_changes_nothing() {
