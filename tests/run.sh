@@ -2344,8 +2344,10 @@ test_helpers_usable_outside_runner() {
     set -u
     . "$ROOT/tests/helpers.sh" || exit 1
     sandbox && make_repos &&
-    gs install "$WORK" >/dev/null && gs status "$WORK"') || { fail "driving the CLI failed: $out"; return 1; }
-  assert_contains "$out" "work" &&
+    gs install "$WORK" >/dev/null && echo "WORK=$WORK" && gs status "$WORK"') || { fail "driving the CLI failed: $out"; return 1; }
+  local work; work=$(printf '%s\n' "$out" | sed -n 's/^WORK=//p')
+  [ -n "$work" ] || { fail "no WORK printed: $out"; return 1; }
+  assert_contains "$(printf '%s\n' "$out" | sed 1d)" "$work" &&
   assert_eq "$(ls -A "$orig")" "" "caller HOME untouched"
 }
 test_helpers_require_root() {
