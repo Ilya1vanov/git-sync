@@ -96,11 +96,10 @@ gs() {
 # make_src: commits git-sync's distributed files into a fresh repo $T/src.
 make_src() {
   mkdir -p "$T/src" &&
-  cp "$ROOT/git-sync" "$ROOT/git-sync-completion.sh" "$ROOT/install.sh" "$ROOT/.gitattributes" "$T/src/" &&
+  cp "$ROOT/git-sync" "$ROOT/git-sync-completion.sh" "$ROOT/install.sh" "$T/src/" &&
   git -C "$T/src" init -q && git -C "$T/src" add -A && git -C "$T/src" commit -qm src
 }
-# make_archive: make_src, then $T/archive.tar.gz from git archive (so export-subst
-# stamps it), laid out like a GitHub archive (top dir git-sync-main/).
+# make_archive: make_src, then $T/archive.tar.gz from git archive, laid out like a GitHub archive (top dir git-sync-main/).
 make_archive() {
   make_src && git -C "$T/src" archive --prefix=git-sync-main/ -o "$T/archive.tar.gz" HEAD
 }

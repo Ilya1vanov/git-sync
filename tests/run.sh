@@ -205,53 +205,51 @@ test_notifications_enable_on_fresh_home() {
 }
 test_install_sh_copies() {
   PREFIX="$T/bin2" sh "$ROOT/install.sh" >/dev/null && [ -x "$T/bin2/git-sync" ] &&
-  assert_contains "$("$T/bin2/git-sync" --version)" "git-sync $(printf %.7s "$(git -C "$ROOT" rev-parse HEAD)")" &&
+  assert_eq "$("$T/bin2/git-sync" --version)" "$(gs --version)" &&
   PREFIX="$T/bin2" sh "$ROOT/install.sh" >/dev/null
 }
-test_version_unstamped_is_dev_and_creates_no_home() {
-  assert_eq "$(gs --version)" "git-sync dev" && assert_no_file "$GIT_SYNC_HOME" &&
+test_version_is_semver_and_creates_no_home() {
+  assert_eq "$(gs --version | sed 's/[0-9][0-9]*/N/g')" "git-sync N.N.N" && assert_no_file "$GIT_SYNC_HOME" &&
   assert_contains "$(gs help)" "--version"
 }
 test_sync_logs_version() {
   make_repos && gs sync "$WORK" >/dev/null 2>&1 &&
-  assert_contains "$(cat "$GIT_SYNC_HOME/git-sync.log")" "INFO git-sync dev"
+  assert_contains "$(cat "$GIT_SYNC_HOME/git-sync.log")" "INFO $(gs --version)"
 }
-test_install_sh_dev_stamps_hash_and_dirty() {
-  make_src && h=$(printf %.7s "$(git -C "$T/src" rev-parse HEAD)") &&
-  d=$(git -C "$T/src" log -1 --format=%cs) &&
+test_install_sh_dev_version_is_the_same_clean_or_dirty() {
+  make_src && v=$(gs --version) &&
   out=$(PREFIX="$T/b in" XDG_DATA_HOME="$T/share" sh "$T/src/install.sh") &&
-  assert_contains "$out" "Set up git-sync $h ($d) in $T/b in/git-sync" &&
-  assert_eq "$("$T/b in/git-sync" --version)" "git-sync $h ($d)" &&
+  assert_contains "$out" "Set up $v in $T/b in/git-sync" &&
+  assert_eq "$("$T/b in/git-sync" --version)" "$v" &&
   echo >> "$T/src/git-sync-completion.sh" &&
   out=$(PREFIX="$T/b in" XDG_DATA_HOME="$T/share" sh "$T/src/install.sh") &&
-  assert_contains "$out" "git-sync changed $h ($d) → $h-dirty ($d)" &&
-  assert_eq "$("$T/b in/git-sync" --version)" "git-sync $h-dirty ($d)"
+  assert_contains "$out" "${v#git-sync } is up to date" &&
+  assert_eq "$("$T/b in/git-sync" --version)" "$v"
 }
-test_install_sh_oneliner_stamps_archive() {
-  make_archive && h=$(printf %.7s "$(git -C "$T/src" rev-parse HEAD)") &&
-  d=$(git -C "$T/src" log -1 --format=%cs) &&
-  out=$(oneliner) && assert_contains "$out" "Set up git-sync $h ($d)" &&
-  assert_eq "$("$T/b in/git-sync" --version)" "git-sync $h ($d)" &&
+test_install_sh_oneliner_version() {
+  make_archive && v=$(gs --version) &&
+  out=$(oneliner) && assert_contains "$out" "Set up $v" &&
+  assert_eq "$("$T/b in/git-sync" --version)" "$v" &&
   cmp -s "$T/share/git-sync/git-sync-completion.sh" "$COMP"
 }
 test_install_sh_oneliner_ignores_cwd_clone() {
-  make_archive && h=$(printf %.7s "$(git -C "$T/src" rev-parse HEAD)") &&
+  make_archive && v=$(gs --version) &&
   printf '#!/bin/sh\necho local copy\n' > "$T/src/git-sync" &&
   out=$(cd "$T/src" && oneliner) &&
-  assert_contains "$("$T/b in/git-sync" --version)" "git-sync $h (" &&
+  assert_eq "$("$T/b in/git-sync" --version)" "$v" &&
   assert_not_contains "$(cat "$T/b in/git-sync")" "local copy"
 }
 test_install_sh_rerun_messages() {
-  make_archive &&
-  a=$(printf %.7s "$(git -C "$T/src" rev-parse HEAD)") && d=$(git -C "$T/src" log -1 --format=%cs) &&
+  make_archive && a=${v:-$(gs --version)} && a=${a#git-sync } &&
   oneliner >/dev/null && rm "$T/share/git-sync/git-sync-completion.sh" &&
   assert_contains "$(oneliner)" "git-sync $a is up to date (reinstalled)" &&
   assert_file "$T/share/git-sync/git-sync-completion.sh" &&
-  git -C "$T/src" commit -q --allow-empty -m next && b=$(printf %.7s "$(git -C "$T/src" rev-parse HEAD)") &&
+  sed "s/^GS_VERSION=.*/GS_VERSION='9.9.9'/" "$T/src/git-sync" > "$T/src/g" && mv "$T/src/g" "$T/src/git-sync" &&
+  git -C "$T/src" commit -qam next &&
   git -C "$T/src" archive --prefix=git-sync-main/ -o "$T/archive.tar.gz" HEAD &&
-  assert_contains "$(oneliner)" "git-sync updated $a ($d) → $b ($d)" &&
+  assert_contains "$(oneliner)" "git-sync updated $a → 9.9.9" &&
   git -C "$T/src" archive --prefix=git-sync-old/ -o "$T/archive.tar.gz" HEAD~1 &&
-  assert_contains "$(GIT_SYNC_REF=old oneliner)" "git-sync changed $b ($d) → $a ($d)"
+  assert_contains "$(GIT_SYNC_REF=old oneliner)" "git-sync changed 9.9.9 → $a"
 }
 test_install_sh_path_hint() {
   make_archive &&

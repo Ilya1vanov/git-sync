@@ -3,10 +3,8 @@
 set -u
 
 # ---- constants ----
-# Version stamp: filled in by GitHub source archives (export-subst in
-# .gitattributes) or by install.sh in dev mode; left as is, it reads "dev".
-GS_COMMIT='$Format:%H$'
-GS_DATE='$Format:%cs$'
+# Names the last release (0.0.0 before the first); only release.sh changes it.
+GS_VERSION='0.0.0'
 GS_HOME=${GIT_SYNC_HOME:-$HOME/.git-sync}
 GS_CONFIG="$GS_HOME/config"
 GS_STATUS_DIR="$GS_HOME/status"
@@ -40,15 +38,7 @@ usage_die() {
 }
 warn() { echo "git-sync: warning: $*" >&2; }
 now() { date +%Y-%m-%dT%H:%M:%S%z; }
-# Prints "<short hash>[-dirty] (<date>)", or "dev" while GS_COMMIT is unstamped.
-# The pattern must not be a complete placeholder, or git archive would fill it in.
-version_string() {
-  local h
-  case "$GS_COMMIT" in '$Format'*|'') echo dev; return 0 ;; esac
-  h=$(printf '%.7s' "$GS_COMMIT")
-  case "$GS_COMMIT" in *-dirty) h="$h-dirty" ;; esac
-  echo "$h ($GS_DATE)"
-}
+version_string() { echo "$GS_VERSION"; }
 
 # ---- config ----
 cfg_known() {
@@ -1234,7 +1224,7 @@ Commands:
   notifications  Show or toggle notifications
   help           Show this help, or the help of a command
 
---version shows the installed commit and its date.
+--version shows the installed release.
 Run 'git-sync <command> --help' for its options.
 EOF
 }

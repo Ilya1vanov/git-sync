@@ -12,10 +12,10 @@ git-sync: a macOS tool that keeps local git clones fresh via a launchd agent. It
 sh tests/run.sh                    # all tests, in parallel (GS_TEST_JOBS=N overrides the job count, default min(CPUs, 8))
 sh tests/run.sh test_a test_b      # selected tests (names are test_* functions in tests/run.sh)
 sh install.sh                      # dev setup: this clone's git-sync to ${PREFIX:-~/.local/bin}, completion to ${XDG_DATA_HOME:-~/.local/share}/git-sync
-./git-sync --version               # "git-sync dev" when unstamped
+./git-sync --version               # "git-sync X.Y.Z": GS_VERSION, the last release
 ```
 
-`install.sh` has two modes. Dev mode (only when `$0` is a readable `install.sh` with `git-sync` beside it) copies the local files and stamps `GS_COMMIT`/`GS_DATE` in the copy with `HEAD` and its date (`-dirty` appended with uncommitted changes; no stamping outside a git repo). One-liner mode (anything else, e.g. piped to `sh`) downloads the GitHub archive of `${GIT_SYNC_REF:-main}` (`GIT_SYNC_ARCHIVE_URL` overrides the URL, for tests) into a temp dir; `export-subst` in `.gitattributes` has filled the `$Format` placeholders there. Both stage the files beside their targets, read the new and the previous `--version`, then rename into place, print `Set up`/`updated`/`changed`/`up to date`, restart a loaded agent via the new copy's `start` (noting an old copy at the plist's previous path) and print a PATH hint only if the bin dir is missing from `PATH`. The whole script is one `main` function so a truncated download runs nothing. `version_string` in `git-sync` must not contain a complete placeholder, or `git archive` would fill it in.
+`install.sh` has two modes. Dev mode (only when `$0` is a readable `install.sh` with `git-sync` beside it) copies the local files. One-liner mode (anything else, e.g. piped to `sh`) downloads the GitHub archive of `${GIT_SYNC_REF:-main}` (`GIT_SYNC_ARCHIVE_URL` overrides the URL, for tests) into a temp dir; nothing is stamped. Both stage the files beside their targets, read the new and the previous `--version`, then rename into place, print `Set up`/`updated`/`changed`/`up to date`, restart a loaded agent via the new copy's `start` (noting an old copy at the plist's previous path) and print a PATH hint only if the bin dir is missing from `PATH`. The whole script is one `main` function so a truncated download runs nothing.
 
 No build or lint step. Some completion tests need `zsh` and/or `expect` and skip without them.
 

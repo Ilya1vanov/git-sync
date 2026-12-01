@@ -32,8 +32,8 @@ git-sync start         # write the LaunchAgent and load it
 `git-sync start` is idempotent and also reloads the agent. Changing the
 global `sync.period` reloads it automatically.
 
-`git-sync --version` prints the commit you run and its date, for example
-`git-sync 1a2b3c4 (2026-10-21)`. Every `sync` logs it at INFO when it starts.
+`git-sync --version` prints the release you run, for example `git-sync 0.4.0`.
+Every `sync` logs it at INFO when it starts.
 
 ## Update
 
@@ -462,9 +462,8 @@ sh install.sh          # sets up this clone's files, uncommitted changes include
 ```
 
 `sh install.sh` from a clone sets up the local files instead of downloading
-them, stamped with the clone's commit, plus `-dirty` when the work tree has
-uncommitted changes. `./git-sync --version` straight from a clone prints
-`git-sync dev`. The setup line always downloads, even when run inside a clone.
+them. `--version` prints the same release from a clone, a dev setup and the
+setup line. The setup line always downloads, even when run inside a clone.
 
 ## Tests
 

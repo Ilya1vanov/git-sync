@@ -3,10 +3,9 @@
 # completion (bash, zsh) in ${XDG_DATA_HOME:-$HOME/.local/share}/git-sync.
 #
 # Dev mode, when run as a file named install.sh with git-sync beside it
-# (`sh install.sh` in a clone): sets up those files, stamped with the clone's
-# HEAD and its date (plus -dirty with uncommitted changes).
+# (`sh install.sh` in a clone): sets up those files.
 # One-liner mode, otherwise (`curl ... | sh`, `sh < install.sh`): downloads the
-# GitHub archive of ${GIT_SYNC_REF:-main}, stamped by export-subst;
+# GitHub archive of ${GIT_SYNC_REF:-main};
 # GIT_SYNC_ARCHIVE_URL replaces the archive URL (for tests).
 #
 # Everything is downloaded and staged before any file is replaced. A loaded
@@ -15,7 +14,7 @@
 set -u
 
 main() {
-  local mode src bin hints commit date new old loaded=0 old_agent= self
+  local mode src bin hints new old loaded=0 old_agent= self
   bin=${PREFIX:-$HOME/.local/bin}/git-sync
   hints=${XDG_DATA_HOME:-$HOME/.local/share}/git-sync/git-sync-completion.sh
   TMP=
@@ -38,14 +37,7 @@ main() {
     die "git-sync or git-sync-completion.sh missing in $src"
 
   mkdir -p "$(dirname "$bin")" "$(dirname "$hints")" || die "cannot create the setup directories"
-  if [ "$mode" = dev ] && commit=$(git -C "$src" rev-parse HEAD 2>/dev/null); then
-    date=$(git -C "$src" log -1 --format=%cs HEAD) || die "cannot read the date of HEAD in $src"
-    [ -z "$(git -C "$src" status --porcelain 2>/dev/null)" ] || commit="$commit-dirty"
-    sed -e "s/^GS_COMMIT=.*/GS_COMMIT='$commit'/" -e "s/^GS_DATE=.*/GS_DATE='$date'/" \
-      "$src/git-sync" > "$bin.tmp.$$" || die "cannot write $bin"
-  else
-    cp "$src/git-sync" "$bin.tmp.$$" || die "cannot write $bin"
-  fi
+  cp "$src/git-sync" "$bin.tmp.$$" || die "cannot write $bin"
   chmod 755 "$bin.tmp.$$" || die "cannot write $bin"
   cp "$src/git-sync-completion.sh" "$hints.tmp.$$" && chmod 644 "$hints.tmp.$$" || die "cannot write $hints"
   new=$("$bin.tmp.$$" --version) || die "cannot run the downloaded git-sync"
