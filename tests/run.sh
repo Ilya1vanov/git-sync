@@ -2,173 +2,10 @@
 # Test runner for git-sync. Usage: tests/run.sh [test_name ...]
 set -u
 ROOT=$(cd -P "$(dirname "$0")/.." && pwd)
-GS="$ROOT/git-sync"
-COMP="$ROOT/git-sync-completion.sh"
+. "$ROOT/tests/helpers.sh" || exit 1
 FAILS=0
 PASSES=0
 
-# --- helpers ---
-fail() { echo "    $*" >&2; return 1; }
-assert_eq() { [ "$1" = "$2" ] || fail "expected [$2] got [$1]${3:+ ($3)}"; }
-assert_contains() { case "$1" in *"$2"*) ;; *) fail "expected to contain [$2] in: $1";; esac; }
-assert_not_contains() { case "$1" in *"$2"*) fail "expected NOT to contain [$2] in: $1";; *) ;; esac; }
-assert_file() { [ -f "$1" ] || fail "missing file $1"; }
-assert_no_file() { [ ! -e "$1" ] || fail "unexpected file $1"; }
-
-# Fresh sandbox; called at the start of every test (inside its subshell).
-sandbox() {
-  T=$(mktemp -d "${TMPDIR:-/tmp}/gs-test.XXXXXX")
-  T=$(cd -P "$T" && pwd)
-  export HOME="$T/home"; mkdir -p "$HOME"
-  export GIT_SYNC_HOME="$HOME/.git-sync"
-  export GIT_SYNC_AGENTS_DIR="$HOME/Library/LaunchAgents"
-  export GIT_CONFIG_GLOBAL="$T/gitconfig" GIT_CONFIG_NOSYSTEM=1
-  git config --global user.name test; git config --global user.email t@t
-  git config --global init.defaultBranch main
-  git config --global advice.detachedHead false
-  # launchctl stub: records calls; `print` succeeds only if $T/loaded exists
-  mkdir -p "$T/bin"
-  cat > "$T/bin/launchctl" <<'EOF'
-#!/bin/sh
-echo "$*" >> "$STUB_DIR/launchctl.calls"
-case "$1" in
-  bootstrap) touch "$STUB_DIR/loaded" ;;
-  bootout) [ -e "$STUB_DIR/loaded" ] || exit 3; rm -f "$STUB_DIR/loaded" ;;
-  print) [ -e "$STUB_DIR/loaded" ] || exit 113 ;;
-esac
-exit 0
-EOF
-  cat > "$T/bin/notify" <<'EOF'
-#!/bin/sh
-printf '%s|%s\n' "$1" "$2" >> "$STUB_DIR/notify.calls"
-EOF
-  # route stub: records calls; like macOS route, exits 0 either way and prints the
-  # route (online) unless $STUB_DIR/offline exists, then only "not in table" on stderr
-  cat > "$T/bin/route" <<'EOF'
-#!/bin/sh
-echo "$*" >> "$STUB_DIR/route.calls"
-if [ -e "$STUB_DIR/offline" ]; then
-  echo "route: writing to routing socket: not in table" >&2
-else
-  printf '   route to: default\ndestination: default\n    gateway: 192.0.2.1\n  interface: en0\n'
-fi
-exit 0
-EOF
-  chmod +x "$T/bin/launchctl" "$T/bin/notify" "$T/bin/route"
-  TO=$(( $$ % 3000 + 100 ))  # a fetch timeout of its own: sleeper told apart by length, see marked
-  export STUB_DIR="$T" GIT_SYNC_LAUNCHCTL="$T/bin/launchctl" GIT_SYNC_NOTIFY_CMD="$T/bin/notify"
-  export GIT_SYNC_ROUTE="$T/bin/route"
-  # lowers the 30s minimum of sync.fetchTimeout so tests can use short timeouts
-  export GIT_SYNC_FETCH_TIMEOUT_MIN=1
-  cd "$T" || exit 1
-}
-
-# Creates $T/remote.git (bare), $T/work (clone under test), $T/pusher (second clone).
-# Optional $1 = dir name for the work clone (may contain spaces).
-make_repos() {
-  local work="${1:-work}"
-  git init -q --bare "$T/remote.git"
-  git clone -q "$T/remote.git" "$T/pusher" 2>/dev/null
-  ( cd "$T/pusher" && git commit -q --allow-empty -m init && git push -q origin main \
-    && git checkout -q -b develop && git push -q -u origin develop && git checkout -q main ) || exit 1
-  git -C "$T/remote.git" symbolic-ref HEAD refs/heads/main
-  git clone -q "$T/remote.git" "$T/$work" || exit 1
-  git -C "$T/$work" branch -q --track develop origin/develop
-  WORK="$T/$work"
-}
-
-# push_commit <branch> [msg]: new commit on remote branch via pusher.
-push_commit() {
-  ( cd "$T/pusher" && git checkout -q "$1" && git commit -q --allow-empty -m "${2:-c}" && git push -q origin "$1" ) || exit 1
-}
-
-# When a command creates the config, sync.jitter is set to 0 (unless that
-# command set it) so parallel test runs don't sleep.
-gs() {
-  local had=0
-  [ -f "$GIT_SYNC_HOME/config" ] && had=1
-  "$GS" "$@" || return
-  if [ "$had" = 0 ] && [ -f "$GIT_SYNC_HOME/config" ] &&
-     ! git config -f "$GIT_SYNC_HOME/config" sync.jitter >/dev/null; then
-    git config -f "$GIT_SYNC_HOME/config" sync.jitter 0
-  fi
-}
-# make_src: commits git-sync's distributed files into a fresh repo $T/src.
-make_src() {
-  mkdir -p "$T/src" &&
-  cp "$ROOT/git-sync" "$ROOT/git-sync-completion.sh" "$ROOT/install.sh" "$ROOT/.gitattributes" "$T/src/" &&
-  git -C "$T/src" init -q && git -C "$T/src" add -A && git -C "$T/src" commit -qm src
-}
-# make_archive: make_src, then $T/archive.tar.gz from git archive (so export-subst
-# stamps it), laid out like a GitHub archive (top dir git-sync-main/).
-make_archive() {
-  make_src && git -C "$T/src" archive --prefix=git-sync-main/ -o "$T/archive.tar.gz" HEAD
-}
-# oneliner: runs install.sh in one-liner mode ($0 is the shell) from $T/archive.tar.gz
-# into "$T/b in" and $T/share.
-oneliner() {
-  GIT_SYNC_ARCHIVE_URL="file://$T/archive.tar.gz" PREFIX="$T/b in" XDG_DATA_HOME="$T/share" \
-    sh < "$ROOT/install.sh"
-}
-# quiet CMD...: run, discard output, always succeed (for steps whose exit code is not under test).
-quiet() { "$@" >/dev/null 2>&1; return 0; }
-# hints_in SHELL WORD...: prints __git_sync_hints output for WORDs, run in SHELL (bash|zsh).
-hints_in() {
-  local sh=$1; shift
-  [ "$sh" = zsh ] && sh="zsh -f"
-  $sh -c '. "$1"; shift; __git_sync_hints "$@"' _ "$COMP" "$@"
-}
-hints() { hints_in bash "$@"; }
-# bash_complete WORD...: runs __git_sync_bash with COMP_WORDS=WORDs (last one is being
-# completed); prints COMPREPLY one per line. Prefers /bin/bash (3.2 on macOS).
-bash_complete() {
-  local b=bash
-  [ -x /bin/bash ] && b=/bin/bash
-  "$b" --norc --noprofile -c '
-    . "$1"; shift
-    COMP_WORDS=("$@"); COMP_CWORD=$(($# - 1)); COMPREPLY=()
-    __git_sync_bash
-    if [ ${#COMPREPLY[@]} -gt 0 ]; then printf "%s\n" "${COMPREPLY[@]}"; fi' _ "$COMP" "$@"
-}
-# zsh_complete WORD...: runs _git_sync_zsh with words=WORDs (last one is being
-# completed) and stubbed _describe/_files/_message that print what they receive.
-zsh_complete() {
-  zsh -f -c '
-    . "$1" 2>/dev/null; shift
-    _describe() { local c; for c in "${(@P)4}"; do print -r -- "describe $c"; done; }
-    _files() { print -r -- "files $*"; }
-    _message() { print -r -- "message $*"; }
-    words=("$@"); CURRENT=$#
-    _git_sync_zsh' _ "$COMP" "$@"
-}
-# tab_complete SHELL LINE: types LINE<TAB><Enter> in an interactive SHELL (bash|zsh)
-# with the completion loaded and git-sync stubbed to print its args one per line.
-# Real readline/zle, so it sees what is actually inserted. Needs expect.
-tab_complete() {
-  local start init
-  case $1 in
-    bash) start="/bin/bash --norc --noprofile -i"; init=". '$COMP'" ;;
-    zsh) start="zsh -f -i"; init="autoload -Uz compinit; compinit -u -D; . '$COMP'" ;;
-  esac
-  cat > "$T/tab.exp" <<'EOF'
-set timeout 5
-log_user 0
-lassign $argv start init out line
-spawn -noecho {*}$start
-send "PS1='P''ROMPT>'\r"
-expect "PROMPT>"
-send "$init; git-sync() { printf '%s\\n' \"\$@\" > '$out'; }\r"
-expect "PROMPT>"
-send "$line\t"
-sleep 1
-send "\r"
-expect "PROMPT>"
-send "exit\r"
-expect eof
-EOF
-  rm -f "$T/tab.out"
-  expect -f "$T/tab.exp" "$start" "$init" "$T/tab.out" "$2" && cat "$T/tab.out"
-}
 
 # --- tests ---
 GS_COMMANDS="install uninstall list status start stop config sync notifications help"
@@ -2498,6 +2335,23 @@ test_install_sh_completion() {
   assert_eq "$(ls "$T/share/git-sync")" "git-sync-completion.sh" &&
   out=$(PREFIX="$T/bin3" sh "$ROOT/install.sh") &&
   cmp -s "$HOME/.local/share/git-sync/git-sync-completion.sh" "$COMP"
+}
+
+test_helpers_usable_outside_runner() {
+  local orig="$T/orig-home" otmp="$T/orig-tmp" out
+  mkdir -p "$orig" "$otmp" &&
+  out=$(HOME="$orig" TMPDIR="$otmp" ROOT="$ROOT" sh -c '
+    set -u
+    . "$ROOT/tests/helpers.sh" || exit 1
+    sandbox && make_repos &&
+    gs install "$WORK" >/dev/null && gs status "$WORK"') || { fail "driving the CLI failed: $out"; return 1; }
+  assert_contains "$out" "work" &&
+  assert_eq "$(ls -A "$orig")" "" "caller HOME untouched"
+}
+test_helpers_require_root() {
+  local out
+  out=$(env -u ROOT sh -c '. "$1"' _ "$ROOT/tests/helpers.sh" 2>&1) && { fail "sourcing without ROOT succeeded"; return 1; }
+  assert_contains "$out" "ROOT"
 }
 
 # --- runner ---
