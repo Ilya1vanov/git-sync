@@ -100,6 +100,8 @@ EOF
   export STUB_DIR="$T" GIT_SYNC_LAUNCHCTL="$T/bin/launchctl" GIT_SYNC_SYSTEMCTL="$T/bin/systemctl" GIT_SYNC_NOTIFY_CMD="$T/bin/notify"
   export GIT_SYNC_ROUTE="$T/bin/route"
   export GIT_SYNC_OS=Darwin
+  # network-free by default: the Update check finds no release (tests of it set their own URL)
+  export GIT_SYNC_RELEASES_URL="$T/no-releases.git"
   # lowers the 30s minimum of sync.fetchTimeout so tests can use short timeouts
   export GIT_SYNC_FETCH_TIMEOUT_MIN=1
   cd "$T" || exit 1
