@@ -1500,8 +1500,8 @@ test_start_logs_to_agent_log_and_removes_launchd_log() {
   echo stale > "$GIT_SYNC_HOME/agent.log" &&
   gs start >/dev/null &&
   p="$GIT_SYNC_AGENTS_DIR/com.git-sync.agent.plist" &&
-  assert_eq "$(plutil -extract StandardOutPath raw "$p")" "$GIT_SYNC_HOME/agent.log" &&
-  assert_eq "$(plutil -extract StandardErrorPath raw "$p")" "$GIT_SYNC_HOME/agent.log" &&
+  assert_eq "$(plist_get "$p" StandardOutPath)" "$GIT_SYNC_HOME/agent.log" &&
+  assert_eq "$(plist_get "$p" StandardErrorPath)" "$GIT_SYNC_HOME/agent.log" &&
   assert_file "$GIT_SYNC_HOME/agent.log" && [ ! -s "$GIT_SYNC_HOME/agent.log" ] &&
   [ ! -e "$GIT_SYNC_HOME/launchd.log" ]
 }

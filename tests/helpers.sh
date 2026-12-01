@@ -132,7 +132,7 @@ make_archive() {
 # into "$T/b in" and $T/share.
 oneliner() {
   GIT_SYNC_ARCHIVE_URL="file://$T/archive.tar.gz" PREFIX="$T/b in" XDG_DATA_HOME="$T/share" \
-    $SH < "$ROOT/install.sh"
+    $SH < "$INSTALL_SH"
 }
 # quiet CMD...: run, discard output, always succeed (for steps whose exit code is not under test).
 quiet() { "$@" >/dev/null 2>&1; return 0; }
