@@ -3,8 +3,6 @@
 set -u
 ROOT=$(cd -P "$(dirname "$0")/.." && pwd)
 . "$ROOT/tests/helpers.sh" || exit 1
-FAILS=0
-PASSES=0
 
 # --- tests ---
 GS_COMMANDS="install uninstall list status start stop config sync notifications update help"
@@ -565,7 +563,7 @@ test_lock_held_skips() {
   make_repos && gs install "$WORK" >/dev/null || return 1
   printf '#!/bin/sh\nsleep 30\n' > "$T/bin/git-sync-holder" && chmod +x "$T/bin/git-sync-holder" || return 1
   "$T/bin/git-sync-holder" & pid=$! ; mkdir "$GIT_SYNC_HOME/lock" && echo $pid > "$GIT_SYNC_HOME/lock/pid" &&
-  out=$(gs sync --all) ; rc=$? ; kill $pid ;
+  out=$(gs sync --all) ; rc=$? ; kill $pid ; wait $pid 2>/dev/null ;
   assert_eq $rc 0 && assert_contains "$out" "another run in progress" && assert_no_file "$(sf_of "$WORK")"
 }
 test_offline_check_online_syncs() {
@@ -637,7 +635,7 @@ test_offline_lock_held_reports_in_progress() {
   "$T/bin/git-sync-holder" & pid=$! ; mkdir "$GIT_SYNC_HOME/lock" && echo $pid > "$GIT_SYNC_HOME/lock/pid" &&
   git config -f "$GIT_SYNC_HOME/state" offline.since 2000-01-01T00:00:00+0000 &&
   cp "$GIT_SYNC_HOME/state" "$T/state.before" &&
-  out=$(gs sync --all) ; rc=$? ; kill $pid ;
+  out=$(gs sync --all) ; rc=$? ; kill $pid ; wait $pid 2>/dev/null ;
   assert_eq $rc 0 && assert_eq "$out" "another run in progress" && assert_no_file "$T/route.calls" &&
   cmp -s "$GIT_SYNC_HOME/state" "$T/state.before"
 }
@@ -750,7 +748,7 @@ test_offline_check_disabled() {
 test_lock_reused_pid_reclaimed() {
   make_repos && gs install "$WORK" >/dev/null || return 1
   sleep 30 & pid=$! ; mkdir "$GIT_SYNC_HOME/lock" && echo $pid > "$GIT_SYNC_HOME/lock/pid" &&
-  gs sync --all >/dev/null ; rc=$? ; kill $pid ;
+  gs sync --all >/dev/null ; rc=$? ; kill $pid ; wait $pid 2>/dev/null ;
   assert_eq $rc 0 && assert_file "$(sf_of "$WORK")" && [ ! -d "$GIT_SYNC_HOME/lock" ]
 }
 test_lock_stale_reclaimed() {
@@ -3021,15 +3019,15 @@ fi
 # One test, output printed in one piece so parallel runs do not interleave.
 run_one() {
   if out=$( ( sandbox; "$1" ) 2>&1 ); then r=PASS; else r=FAIL; fi
-  [ -z "$out" ] || printf '%s\n' "$out"
-  echo "$r $1"; [ "$r" = PASS ]
+  printf '%s%s %s\n' "${out:+$out
+}" "$r" "$1"; [ "$r" = PASS ]
 }
 if [ "${1:-}" = --one ]; then run_one "$2"; exit; fi
 # Tests run in parallel (GS_TEST_JOBS, default: the CPU count, at most 8: more
 # jobs make the process-heavy tests slower than they gain); each has its own sandbox.
 JOBS=${GS_TEST_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}
 [ -n "${GS_TEST_JOBS:-}" ] || [ "$JOBS" -le 8 ] || JOBS=8
-RES=$(printf '%s\n' $TESTS | xargs -P "$JOBS" -n1 sh "$0" --one 2>&1); [ -z "$RES" ] || echo "$RES"
-PASSES=$(printf '%s\n' "$RES" | grep -c '^PASS ') FAILS=$(printf '%s\n' "$RES" | grep -c '^FAIL ')
-echo "passed: $PASSES failed: $FAILS"
-[ "$FAILS" -eq 0 ]
+# Results are printed as each test finishes; awk counts them and sets the exit code.
+printf '%s\n' $TESTS | xargs -P "$JOBS" -n1 sh "$0" --one 2>&1 |
+  awk '{ print; fflush() } /^PASS /{ p++ } /^FAIL /{ f++ }
+    END { print "passed: " p+0 " failed: " f+0; exit f > 0 }'

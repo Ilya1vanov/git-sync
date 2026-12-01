@@ -115,7 +115,7 @@ quiet() { "$@" >/dev/null 2>&1; return 0; }
 hints_in() {
   local sh=$1; shift
   [ "$sh" = zsh ] && sh="zsh -f"
-  $sh -c '. "$1"; shift; __git_sync_hints "$@"' _ "$COMP" "$@"
+  $sh -c '. "$1" 2>/dev/null; shift; __git_sync_hints "$@"' _ "$COMP" "$@"
 }
 hints() { hints_in bash "$@"; }
 # bash_complete WORD...: runs __git_sync_bash with COMP_WORDS=WORDs (last one is being
