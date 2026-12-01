@@ -1358,8 +1358,9 @@ things that would stop the next fast-forward.
 
 Options:
   -a, --all        All repos and the agent state
-  -v, --verbose    With --all: more detail per repo
-  -l, --list-order With --all: list repos in sync-list order
+  -v, --verbose    With --all: more detail per repo, including hazards
+  -l, --list-order With --all: list repos in sync-list order (default: repos
+                   with hazards come before the rest)
   -h, --help       Show this help
 EOF
     ;;
@@ -2067,11 +2068,14 @@ cmd_notifications() {
 #
 # Compact: at most two lines per repo — "<result> <time ago> <path>" in aligned
 # columns, then blocker keys if any, else notes if any. Verbose: every field.
-# Order: blocked, error, missing, then the rest (list order within a group);
-# LIST_ORDER=1 keeps plain list order.
+# Hazards (live, see hazards_repo) add a "hazards:" keys line after the
+# blocker/note line (verbose: a section with details).
+# Order: blocked, error, missing, then repos with hazards, then the rest (list
+# order within a group); LIST_ORDER=1 keeps plain list order.
 status_render() {
-  local verbose=$1 list_order=$2 only=${3-} repo i=0 exists mode gmode
+  local verbose=$1 list_order=$2 only=${3-} repo i=0 exists mode gmode hz hkeys hdet k d sep
   gmode=$(cfg_get sync.mode)
+  sep=$(printf '\001')
   set --
   for f in "$GS_STATUS_DIR"/*; do [ -f "$f" ] && set -- "$@" "$f"; done
   { if [ -n "$only" ]; then printf '%s\n' "$only"; else list_repos; fi; } | while IFS= read -r repo; do
@@ -2082,7 +2086,20 @@ status_render() {
     if [ "$verbose" = 1 ] && [ "$exists" = 1 ]; then
       mode=$(git -C "$repo" config --get git-sync.mode 2>/dev/null) || mode=$gmode
     fi
-    printf '%s\t%s\t%s\t%s\n' "$i" "$exists" "${mode:-$gmode}" "$repo"
+    # Hazards as "key, key" and "key: detail" joined by \001.
+    hkeys= hdet=
+    # Not for a single repo: status_local prints its own hazards section.
+    if [ "$exists" = 1 ] && [ -z "$only" ]; then
+      hz=$(hazards_repo "$repo")
+      while IFS="$(printf '\t')" read -r k d; do
+        [ -n "$k" ] || continue
+        hkeys="$hkeys${hkeys:+, }$k"
+        hdet="$hdet${hdet:+$sep}$k: $d"
+      done <<HZEOF
+$hz
+HZEOF
+    fi
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$exists" "${mode:-$gmode}" "$hkeys" "$hdet" "$repo"
   done | awk -v verbose="$verbose" -v list_order="$list_order" -v now="$(date +%s)" \
              -v home="$HOME" -f /dev/fd/3 - "$@" 3<<'AWK'
 # git-config value: drop unescaped quotes, unescape \" \\ \n \t.
@@ -2127,8 +2144,8 @@ function ago(s,   e, secs, n, unit) {
 }
 FILENAME == "-" {
   split($0, a, "\t")
-  n++; idx[n] = a[1]; ex[n] = a[2]; cmode[n] = a[3]
-  rp[n] = substr($0, length(a[1]) + length(a[2]) + length(a[3]) + 4)
+  n++; idx[n] = a[1]; ex[n] = a[2]; cmode[n] = a[3]; hk[n] = a[4]; hd[n] = a[5]
+  rp[n] = substr($0, length(a[1]) + length(a[2]) + length(a[3]) + length(a[4]) + length(a[5]) + 6)
   next
 }
 FNR == 1 { p = "" ; delete f }
@@ -2142,12 +2159,12 @@ FNR == 1 { p = "" ; delete f }
 { if (p != "") for (k in f) S[p, k] = f[k] }
 END {
   ind = "                        "
-  for (r = 0; r <= 3; r++) {
+  for (r = 0; r <= 4; r++) {
     for (j = 1; j <= n; j++) {
       repo = rp[j]
       # A watch install writes a status file before the first sync: no result yet.
       res = !ex[j] ? "missing" : ((repo, "result") in S ? S[repo, "result"] : "pending")
-      rank = list_order ? 0 : (res == "blocked" ? 0 : res == "error" ? 1 : res == "missing" ? 2 : 3)
+      rank = list_order ? 0 : (res == "blocked" ? 0 : res == "error" ? 1 : res == "missing" ? 2 : hk[j] != "" ? 3 : 4)
       if (rank != r) continue
       shown = repo
       if (index(repo, home "/") == 1) shown = "~" substr(repo, length(home) + 1)
@@ -2169,6 +2186,7 @@ END {
         } else if (nts != "") {
           gsub("\001", "; ", nts); print ind "note: " nts
         }
+        if (hk[j] != "") print ind "hazards: " hk[j]
         continue
       }
       if (printed++) print ""
@@ -2180,6 +2198,7 @@ END {
       print "  last success:  " ((repo, "lastsuccess") in S ? S[repo, "lastsuccess"] : "never")
       if (blk != "") { cnt = split(blk, b, "\001"); for (q = 1; q <= cnt; q++) print "  blocker:       " b[q] }
       if (nts != "") { cnt = split(nts, b, "\001"); for (q = 1; q <= cnt; q++) print "  note:          " b[q] }
+      if (hd[j] != "") { print "  hazards:"; cnt = split(hd[j], b, "\001"); for (q = 1; q <= cnt; q++) print "    " b[q] }
     }
   }
 }

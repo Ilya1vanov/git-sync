@@ -401,11 +401,14 @@ git-sync status            # the repo containing the current directory: its path
 git-sync status <path>     # the same for the repo containing <path>
 git-sync status --all      # agent state, period, notifications, then per repo:
                            #   <result> <last run, time ago> <path>, plus
-                           #   blocker keys (or notes) on a second line
+                           #   blocker keys (or notes) on a second line, and
+                           #   a "hazards: <key>, <key>" line if there are any
 git-sync status --all -v   # full per-repo detail: mode, last run/success,
-                           #   every blocker with its detail, every note
+                           #   every blocker with its detail, every note, and
+                           #   the hazards with their details
 git-sync status --all -l   # keep sync-list order (default: blocked, error,
-                           #   missing first, then the rest; combines with -v)
+                           #   missing, then repos with hazards, then the
+                           #   rest; combines with -v)
 git-sync list              # one line per repo: path, mode, last result, then
                            #   "Watched roots:" and "Excluded:" sections if any
 git-sync list -w           # only the watched roots, one path per line
@@ -419,11 +422,15 @@ blocked  5 minutes ago  ~/projects/api
 missing  2 days ago     ~/projects/old
 ok       < 1m ago       ~/projects/app
                         note: origin: skipped (host github.com unreachable)
+                        hazards: develop:ahead
 ok       5 minutes ago  ~/projects/web
                         note: main: skipped (checked out)
 pending  never          ~/projects/new
                         note: new
 ```
+
+`hazards:` lists the live [hazards](#hazards) of the repo (also `pending`
+ones), after the blocker or note line.
 
 `pending` means the repo is listed but has not been synced yet. `new`
 marks a repo a watched root installed less than 24 hours ago.
