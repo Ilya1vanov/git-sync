@@ -2784,6 +2784,31 @@ test_update_reloads_a_loaded_agent() {
   assert_eq "$(grep -c '^bootstrap' "$T/launchctl.calls")" 2 &&
   assert_eq "$(plist_arg "$GIT_SYNC_AGENTS_DIR/com.git-sync.agent.plist" 0)" "$T/b in/git-sync"
 }
+test_install_sh_linux_reloads_active_agent() {
+  export GIT_SYNC_OS=Linux
+  make_archive && oneliner >/dev/null && "$T/b in/git-sync" start >/dev/null &&
+  out=$(oneliner) &&
+  assert_contains "$out" "Reloading the agent onto $T/b in/git-sync" &&
+  assert_not_contains "$out" "Note:" &&
+  assert_eq "$(grep -c 'restart git-sync.timer' "$T/systemctl.calls")" 2 &&
+  out=$(GIT_SYNC_ARCHIVE_URL="file://$T/archive.tar.gz" PREFIX="$T/new" XDG_DATA_HOME="$T/share" $SH < "$INSTALL_SH") &&
+  assert_contains "$out" "Note: the agent ran $T/b in/git-sync before; that copy still exists." &&
+  assert_contains "$(cat "$GIT_SYNC_AGENTS_DIR/git-sync.service")" "ExecStart=\"$T/new/git-sync\" sync" &&
+  assert_eq "$(grep -c 'restart git-sync.timer' "$T/systemctl.calls")" 3
+}
+test_install_sh_linux_inactive_agent_not_started() {
+  export GIT_SYNC_OS=Linux
+  make_archive && out=$(oneliner) &&
+  assert_not_contains "$out" "agent" &&
+  assert_not_contains "$(cat "$T/systemctl.calls" 2>/dev/null)" "restart" &&
+  assert_no_file "$GIT_SYNC_AGENTS_DIR/git-sync.timer"
+}
+test_update_linux_reloads_a_loaded_agent() {
+  export GIT_SYNC_OS=Linux
+  make_updates 0.1.0 0.2.0 && upd start >/dev/null &&
+  upd update -y </dev/null >/dev/null &&
+  assert_eq "$(grep -c 'restart git-sync.timer' "$T/systemctl.calls")" 2
+}
 # The branch install carries this clone's GS_VERSION, so the release must be newer
 # than any real one, or update is a no-op that passes only while they are equal.
 test_update_moves_a_branch_install_to_the_release() {

@@ -52,11 +52,21 @@ main() {
   else
     old=
   fi
-  if "${GIT_SYNC_LAUNCHCTL:-launchctl}" print "gui/$(id -u)/com.git-sync.agent" >/dev/null 2>&1; then
-    loaded=1
-    old_agent=$(plutil -extract ProgramArguments.0 raw \
-      "${GIT_SYNC_AGENTS_DIR:-$HOME/Library/LaunchAgents}/com.git-sync.agent.plist" 2>/dev/null) || old_agent=
-  fi
+  case "${GIT_SYNC_OS:-$(uname -s 2>/dev/null)}" in
+    Linux)
+      if "${GIT_SYNC_SYSTEMCTL:-systemctl}" --user is-active --quiet git-sync.timer >/dev/null 2>&1; then
+        loaded=1
+        old_agent=$(sed -n -E 's/^ExecStart="(([^"\\]|\\.)*)".*/\1/p' \
+          "${GIT_SYNC_AGENTS_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user}/git-sync.service" 2>/dev/null |
+          sed -e 's/\\\(.\)/\1/g' -e 's/%%/%/g' -e 's/\$\$/$/g') || old_agent=
+      fi ;;
+    *)
+      if "${GIT_SYNC_LAUNCHCTL:-launchctl}" print "gui/$(id -u)/com.git-sync.agent" >/dev/null 2>&1; then
+        loaded=1
+        old_agent=$(plutil -extract ProgramArguments.0 raw \
+          "${GIT_SYNC_AGENTS_DIR:-$HOME/Library/LaunchAgents}/com.git-sync.agent.plist" 2>/dev/null) || old_agent=
+      fi ;;
+  esac
 
   mv -f "$bin.tmp.$$" "$bin" && mv -f "$hints.tmp.$$" "$hints" || die "cannot replace $bin or $hints"
   if [ -z "$old" ]; then
