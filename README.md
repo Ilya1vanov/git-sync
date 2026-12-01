@@ -41,7 +41,8 @@ git-sync start         # write the agent (launchd agent or systemd user timer) a
 ```
 
 `git-sync start` is idempotent and also reloads the agent. Changing the
-global `sync.period` reloads it automatically.
+global `sync.period` reloads it automatically; if the reload fails, the new
+value is still saved and a warning says the agent was not reloaded.
 
 `git-sync --version` prints the release you run, for example `git-sync 0.4.0`.
 Every `sync` logs it at INFO when it starts.

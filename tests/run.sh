@@ -1636,6 +1636,20 @@ test_linux_period_change_without_agent_does_not_start() {
   assert_no_file "$GIT_SYNC_AGENTS_DIR/git-sync.timer" &&
   assert_not_contains "$(cat "$T/systemctl.calls" 2>/dev/null)" "restart"
 }
+test_linux_period_change_reload_failure_warns() {
+  export GIT_SYNC_OS=Linux
+  gs start >/dev/null && touch "$T/nosystemd" &&
+  err=$(gs config --global sync.period 2h 2>&1 >/dev/null); rc=$?
+  assert_eq $rc 0 && assert_contains "$err" "saved; agent not reloaded" &&
+  assert_eq "$(gs config --global sync.period)" 2h
+}
+test_period_change_reload_failure_warns() {
+  gs start >/dev/null && printf '#!/bin/sh\nexit 1\n' > "$T/failing-launchctl" &&
+  chmod +x "$T/failing-launchctl" && export GIT_SYNC_LAUNCHCTL="$T/failing-launchctl" &&
+  err=$(gs config --global sync.period 2h 2>&1 >/dev/null); rc=$?
+  assert_eq $rc 0 && assert_contains "$err" "saved; agent not reloaded" &&
+  assert_eq "$(gs config --global sync.period)" 2h
+}
 test_linux_start_without_user_manager_dies() {
   export GIT_SYNC_OS=Linux
   touch "$T/nosystemd" && make_repos && gs install "$WORK" >/dev/null &&

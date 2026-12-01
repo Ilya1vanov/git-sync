@@ -17,7 +17,8 @@
 - Setup prints the completion and "Next:" hints only the first time; updating or re-running the setup line over an existing copy no longer repeats them.
 - The offline check reads the kernel routing tables (`/proc/net/route`, `/proc/net/ipv6_route`) on Linux and counts as online on unknown platforms; the macOS check is unchanged.
 - Setup (and so `update`) on Linux reloads an active `git-sync.timer` onto the new copy, leaves an inactive one alone, and notes a previous copy that still exists, as on macOS.
-- On Linux, job-run notifications go through `notify-send`; a missing `notify-send` or desktop session bus only logs `notification failed`.
+- On Linux, job-run notifications go through `notify-send`; a missing `notify-send` or desktop session bus only logs `notification failed`. On other platforms nothing is sent.
+- Changing the global `sync.period` while the agent cannot be reloaded (e.g. no systemd user session) saves the value and warns instead of failing.
 
 ## v0.1.0 (2026-12-01)
 

@@ -1321,8 +1321,12 @@ agent_installed() {
   esac
 }
 
+# A failed reload is only a warning: the new period is already saved.
 agent_reload_if_installed() {
-  if agent_installed; then cmd_start >/dev/null; fi
+  local err
+  agent_installed || return 0
+  err=$(cmd_start 2>&1 >/dev/null) || warn "saved; agent not reloaded: ${err#git-sync: }"
+  return 0
 }
 
 # ---- notifications ----
