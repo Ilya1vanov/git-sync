@@ -153,6 +153,7 @@ __git_sync_hints() {
     __git_sync_hint config "Show or change configuration"
     __git_sync_hint sync "Sync one repo or all listed repos"
     __git_sync_hint notifications "Show or toggle notifications"
+    __git_sync_hint update "Install the latest release, if newer"
     __git_sync_hint --version "Show the installed commit and its date"
     __git_sync_hint help "Show this help, or the help of a command"
     return 0
@@ -203,6 +204,8 @@ __git_sync_hints() {
       elif [ "$npos" -eq 1 ] && [ "$has_unset" -eq 0 ]; then
         __git_sync_values "$key"
       fi ;;
+    update)
+      case " $* " in *" --yes "*|*" -y "*) ;; *) __git_sync_hint --yes "Do not ask before installing" ;; esac ;;
     list)
       if [ $# -eq 0 ]; then __git_sync_hint --watched "Only the watched roots"; fi ;;
     notifications)

@@ -1,0 +1,2309 @@
+#!/bin/sh
+# git-sync: keep git repos fresh on macOS via launchd.
+set -u
+
+# ---- constants ----
+# Names the last release (0.0.0 before the first); only release.sh changes it.
+GS_VERSION='0.0.0'
+GS_HOME=${GIT_SYNC_HOME:-$HOME/.git-sync}
+GS_CONFIG="$GS_HOME/config"
+GS_STATUS_DIR="$GS_HOME/status"
+GS_STATE="$GS_HOME/state"
+GS_LOG="$GS_HOME/git-sync.log"
+GS_LAUNCHD_LOG="$GS_HOME/launchd.log"
+GS_LOCK="$GS_HOME/lock"
+GS_AGENTS_DIR=${GIT_SYNC_AGENTS_DIR:-$HOME/Library/LaunchAgents}
+GS_LABEL=com.git-sync.agent
+GS_PLIST="$GS_AGENTS_DIR/$GS_LABEL.plist"
+GS_LAUNCHCTL=${GIT_SYNC_LAUNCHCTL:-launchctl}
+GS_ROUTE=${GIT_SYNC_ROUTE:-/sbin/route}
+# Caller's original GIT_SSH_COMMAND (set-ness and value), restored per repo by git_env_for.
+GS_ORIG_SSH_SET=${GIT_SSH_COMMAND+set}
+GS_ORIG_SSH_CMD=${GIT_SSH_COMMAND-}
+GS_JOB=0
+
+# ---- util ----
+die() { echo "git-sync: $*" >&2; exit 1; }
+# usage_die CMD PROBLEM: the one usage-error path (exit 2). An empty CMD is an
+# error outside any command (unknown command).
+usage_die() {
+  if [ -n "$1" ]; then
+    echo "git-sync $1: $2" >&2
+    echo "Run 'git-sync $1 --help' for usage." >&2
+  else
+    echo "git-sync: $2" >&2
+    echo "Run 'git-sync help' for usage." >&2
+  fi
+  exit 2
+}
+warn() { echo "git-sync: warning: $*" >&2; }
+now() { date +%Y-%m-%dT%H:%M:%S%z; }
+version_string() { echo "$GS_VERSION"; }
+
+# ---- config ----
+cfg_known() {
+  case "$1" in
+    sync.period|sync.repo|sync.root|sync.exclude|sync.mode|sync.branches|sync.ffCheckedOut|sync.fetchTimeout|sync.jobs|sync.jitter|sync.disableOfflineCheck|log.maxSize|notify.enabled|notify.events) return 0 ;;
+  esac
+  return 1
+}
+
+cfg_default() {
+  case "$1" in
+    sync.period) echo 20m ;;
+    sync.mode) echo fast-forward ;;
+    sync.branches) echo "" ;;
+    sync.ffCheckedOut) echo false ;;
+    sync.fetchTimeout) echo 5m ;;
+    sync.jobs) echo 8 ;;
+    sync.jitter) echo 5s ;;
+    sync.disableOfflineCheck) echo false ;;
+    log.maxSize) echo 3M ;;
+    notify.enabled) echo false ;;
+    notify.events) echo blocked ;;
+    *) return 1 ;;
+  esac
+}
+
+cfg_repo_name() {
+  case "$1" in
+    sync.mode) echo git-sync.mode ;;
+    sync.branches) echo git-sync.branches ;;
+    sync.ffCheckedOut) echo git-sync.ffCheckedOut ;;
+    sync.fetchTimeout) echo git-sync.fetchTimeout ;;
+    *) return 1 ;;
+  esac
+}
+
+cfg_global_get() {
+  git config -f "$GS_CONFIG" --get "$1" 2>/dev/null
+}
+
+# cfg_valid KEY NAME VAL: rc 0 if the stored VAL (config name NAME) is usable
+# for KEY. Values that reach shell arithmetic, sleep or xargs are validated on
+# every read, since config files can be edited by hand and bash (macOS /bin/sh)
+# runs a $(...) inside an array subscript in arithmetic. An invalid value is
+# warned about and skipped, so the next level applies.
+cfg_valid() {
+  case "$1" in
+    sync.period|sync.fetchTimeout|sync.jobs|sync.jitter|log.maxSize) ;;
+    *) return 0 ;;
+  esac
+  validate_value "$1" "$3" 2>/dev/null && return 0
+  warn "ignoring invalid value of $2: $3"
+  log_msg WARN "ignoring invalid value of $2: $3"
+  return 1
+}
+
+cfg_get() {
+  local key=$1 repo=${2:-} name val
+  if [ -n "$repo" ] && name=$(cfg_repo_name "$key"); then
+    if val=$(git -C "$repo" config --get "$name" 2>/dev/null) && cfg_valid "$key" "$name" "$val"; then
+      printf '%s\n' "$val"
+      return 0
+    fi
+  fi
+  if val=$(cfg_global_get "$key") && cfg_valid "$key" "$key" "$val"; then
+    printf '%s\n' "$val"
+    return 0
+  fi
+  cfg_default "$key"
+}
+
+cfg_source() {
+  local key=$1 repo=${2:-} name val
+  if [ -n "$repo" ] && name=$(cfg_repo_name "$key") &&
+     val=$(git -C "$repo" config --get "$name" 2>/dev/null) && cfg_valid "$key" "$name" "$val" 2>/dev/null; then
+    echo repo
+  elif val=$(cfg_global_get "$key") && cfg_valid "$key" "$key" "$val" 2>/dev/null; then
+    echo global
+  else
+    echo default
+  fi
+}
+
+parse_period() {
+  local v=$1 n
+  case "$v" in
+    *s) echo "${v%s}" ;;
+    *m) n=${v%m}; echo $((n * 60)) ;;
+    *h) n=${v%h}; echo $((n * 3600)) ;;
+    *) echo "$v" ;;
+  esac
+}
+
+parse_size() {
+  local v=$1 n
+  case "$v" in
+    *K) n=${v%K}; echo $((n * 1024)) ;;
+    *M) n=${v%M}; echo $((n * 1048576)) ;;
+    *G) n=${v%G}; echo $((n * 1073741824)) ;;
+    *) echo "$v" ;;
+  esac
+}
+
+validate_value() {
+  local key=$1 v=$2 w min
+  case "$v" in
+    *"
+"*) echo "git-sync: value must be a single line" >&2; return 1 ;;
+  esac
+  case "$key" in
+    sync.period)
+      if ! printf '%s' "$v" | grep -Eq '^[1-9][0-9]*[smh]?$'; then
+        echo "git-sync: sync.period must look like 20m, 90, 2h or 45s" >&2; return 1
+      fi
+      if [ "$(parse_period "$v")" -lt 60 ]; then
+        echo "git-sync: sync.period must be >= 60s" >&2; return 1
+      fi ;;
+    sync.fetchTimeout)
+      if ! printf '%s' "$v" | grep -Eq '^[1-9][0-9]*[smh]?$'; then
+        echo "git-sync: sync.fetchTimeout must look like 5m, 90, 1h or 45s" >&2; return 1
+      fi
+      w=$(parse_period "$v")
+      # GIT_SYNC_FETCH_TIMEOUT_MIN: test hook lowering the minimum; ignored
+      # unless a positive integer
+      min=30
+      case "${GIT_SYNC_FETCH_TIMEOUT_MIN:-}" in
+        ''|0*|*[!0-9]*) ;;
+        *) min=$GIT_SYNC_FETCH_TIMEOUT_MIN ;;
+      esac
+      if [ "$w" -lt "$min" ] || [ "$w" -gt 3600 ]; then
+        echo "git-sync: sync.fetchTimeout must be from ${min}s to 3600s" >&2; return 1
+      fi ;;
+    sync.mode)
+      case "$v" in
+        maintain-only|maintain-and-fetch|fast-forward) ;;
+        *) echo "git-sync: sync.mode must be one of: maintain-only, maintain-and-fetch, fast-forward" >&2; return 1 ;;
+      esac ;;
+    sync.branches)
+      if [ -z "$v" ]; then
+        echo "git-sync: sync.branches must not be empty (unset it instead)" >&2; return 1
+      fi
+      set -f
+      for w in $v; do
+        if ! git check-ref-format --branch "$w" >/dev/null 2>&1; then
+          echo "git-sync: invalid branch name: $w" >&2; set +f; return 1
+        fi
+      done
+      set +f ;;
+    sync.ffCheckedOut|sync.disableOfflineCheck|notify.enabled)
+      case "$v" in
+        true|false) ;;
+        *) echo "git-sync: $key must be true or false" >&2; return 1 ;;
+      esac ;;
+    sync.jobs)
+      if ! printf '%s' "$v" | grep -Eq '^[1-9][0-9]?$' || [ "$v" -gt 64 ]; then
+        echo "git-sync: sync.jobs must be a number from 1 to 64" >&2; return 1
+      fi ;;
+    sync.jitter)
+      if ! printf '%s' "$v" | grep -Eq '^[0-9]+s?$' || [ "${v%s}" -gt 60 ]; then
+        echo "git-sync: sync.jitter must be 0-60 seconds, e.g. 5s or 0" >&2; return 1
+      fi ;;
+    log.maxSize)
+      if ! printf '%s' "$v" | grep -Eq '^[1-9][0-9]*[KMG]?$'; then
+        echo "git-sync: log.maxSize must look like 3M, 512K, 1G or a byte count" >&2; return 1
+      fi ;;
+    notify.events)
+      if [ -z "$v" ]; then
+        echo "git-sync: notify.events must not be empty" >&2; return 1
+      fi
+      set -f
+      for w in $v; do
+        case "$w" in
+          finished|blocked) ;;
+          *) echo "git-sync: invalid notify event: $w (allowed: finished blocked)" >&2; set +f; return 1 ;;
+        esac
+      done
+      set +f ;;
+  esac
+  return 0
+}
+
+in_repo_root() {
+  resolve_repo .
+}
+
+# ---- repos ----
+# Prints the canonical main-worktree path of the repo containing PATH; rc 1 if none.
+resolve_repo() {
+  (
+    cd -- "$1" 2>/dev/null || exit 1
+    common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || exit 1
+    case "$common" in
+      */.git) top=$(dirname "$common") ;;
+      *) top=$common ;;
+    esac
+    cd -P -- "$top" 2>/dev/null && pwd
+  )
+}
+
+is_linked_worktree() {
+  local gd cd_
+  gd=$(git -C "$1" rev-parse --path-format=absolute --git-dir 2>/dev/null) || return 1
+  cd_=$(git -C "$1" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  [ "$gd" != "$cd_" ]
+}
+
+list_repos() {
+  git config -f "$GS_CONFIG" --get-all sync.repo 2>/dev/null
+}
+
+repo_listed() {
+  list_repos | grep -Fxq -- "$1"
+}
+
+list_roots() {
+  git config -f "$GS_CONFIG" --get-all sync.root 2>/dev/null
+}
+
+root_watched() {
+  list_roots | grep -Fxq -- "$1"
+}
+
+list_excludes() {
+  git config -f "$GS_CONFIG" --get-all sync.exclude 2>/dev/null
+}
+
+repo_excluded() {
+  list_excludes | grep -Fxq -- "$1"
+}
+
+# ---- log/lock/status ----
+status_file() {
+  local id
+  id=$(printf %s "$1" | shasum -a 1 | cut -c1-16)
+  printf '%s/%s\n' "$GS_STATUS_DIR" "$id"
+}
+
+status_field() {
+  git config -f "$(status_file "$1")" "status.$2" 2>/dev/null
+}
+
+# Appends a log line; never fails the caller. Never creates GS_HOME: commands
+# that only read or remove leave a fresh machine untouched.
+log_msg() {
+  [ -d "$GS_HOME" ] || return 0
+  printf '%s %s %s\n' "$(now)" "$1" "$2" >> "$GS_LOG" 2>/dev/null
+  return 0
+}
+
+log_rotate() {
+  local size max
+  [ -f "$GS_LOG" ] || return 0
+  size=$(wc -c < "$GS_LOG" | tr -d ' ')
+  max=$(parse_size "$(cfg_get log.maxSize)")
+  if [ "$size" -gt "$max" ]; then
+    mv -f "$GS_LOG" "$GS_LOG.1"
+  fi
+  return 0
+}
+
+# Offline check: rc 1 only if there is no IPv4 or IPv6 default route ("default" alone
+# is IPv4 only). Local routing table only (-n: no DNS). macOS route exits 0 even without
+# a route ("not in table" on stderr, nothing on stdout), so the route is read from
+# stdout. A failing route counts as a route, so it never skips runs.
+has_default_route() {
+  local family out rc
+  for family in -inet -inet6; do
+    out=$("$GS_ROUTE" -n get $family default 2>/dev/null); rc=$?
+    if [ "$rc" != 0 ]; then
+      log_msg WARN "offline check failed: $GS_ROUTE exited $rc"
+      return 0
+    fi
+    case "$out" in *interface:*) return 0 ;; esac
+  done
+  return 1
+}
+
+# Offline streak (global state file, git-config format): since = first skip, lastSkip = latest.
+# lastSkip is written first, so a set since always has a lastSkip.
+streak_record() {
+  local t; t=$(now)
+  if ! git config -f "$GS_STATE" offline.lastSkip "$t" 2>/dev/null ||
+     ! { streak_read since >/dev/null || git config -f "$GS_STATE" offline.since "$t" 2>/dev/null; }; then
+    log_msg WARN "cannot record offline streak in $GS_STATE"
+  fi
+}
+# streak_read since|lastSkip: prints the field; rc 1 if no streak.
+streak_read() {
+  git config -f "$GS_STATE" "offline.$1" 2>/dev/null
+}
+streak_clear() {
+  [ ! -f "$GS_STATE" ] || git config -f "$GS_STATE" --remove-section offline 2>/dev/null
+  return 0
+}
+
+is_repo() { git -C "$1" rev-parse --git-dir >/dev/null 2>&1; }
+# mode_fetches MODE: rc 0 if MODE fetches remotes (needs network).
+mode_fetches() {
+  case "$1" in maintain-and-fetch|fast-forward) return 0 ;; esac
+  return 1
+}
+
+# needs_offline_check ENTRIES: rc 0 unless every repo (one per line) is a valid repo
+# whose effective mode does not fetch; those runs need no network.
+needs_offline_check() {
+  local repo
+  while IFS= read -r repo; do
+    [ -n "$repo" ] || continue
+    is_repo "$repo" || return 0
+    ! mode_fetches "$(cfg_get sync.mode "$repo")" || return 0
+  done <<EOF
+$1
+EOF
+  return 1
+}
+
+lock_release() {
+  if [ "$(cat "$GS_LOCK/pid" 2>/dev/null)" = "$$" ]; then
+    rm -rf "$GS_LOCK"
+  fi
+  return 0
+}
+
+lock_acquire() {
+  local pid
+  if ! mkdir "$GS_LOCK" 2>/dev/null; then
+    pid=$(cat "$GS_LOCK/pid" 2>/dev/null)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      case "$(ps -p "$pid" -o command= 2>/dev/null)" in
+        *git-sync*) return 1 ;;
+      esac
+    fi
+    rm -rf "$GS_LOCK"
+    mkdir "$GS_LOCK" 2>/dev/null || return 1
+  fi
+  echo "$$" > "$GS_LOCK/pid"
+  trap 'lock_release' EXIT
+  GS_SIG_HANDLER=run_interrupted
+  trap 'on_signal' INT TERM
+  return 0
+}
+
+# ---- signals ----
+# INT/TERM run on_signal, which calls GS_SIG_HANDLER. Between sig_defer and
+# sig_resume (while a background job starts and its id is recorded) a signal
+# is only marked pending, then handled by sig_resume, so no job goes untracked.
+GS_SIG_HANDLER=
+GS_SIG_DEFER=
+GS_SIG_PENDING=
+on_signal() {
+  if [ -n "$GS_SIG_DEFER" ]; then
+    GS_SIG_PENDING=1
+    return 0
+  fi
+  "$GS_SIG_HANDLER"
+}
+sig_defer() { GS_SIG_DEFER=1; }
+sig_resume() {
+  GS_SIG_DEFER=
+  [ -z "$GS_SIG_PENDING" ] || "$GS_SIG_HANDLER"
+}
+
+# Poll interval of wait_gone: GS_POLL seconds, i.e. GS_POLL_HZ polls a second.
+GS_POLL=0.2
+GS_POLL_HZ=5
+
+# wait_gone SECS TARGET...: wait at least SECS seconds (counted in polls, each
+# a full GS_POLL sleep) until no TARGET (a pid, or -pgid for a process group)
+# is alive. Returns 1 if some still is.
+wait_gone() {
+  local n t alive
+  n=$(( $1 * GS_POLL_HZ )); shift
+  while :; do
+    alive=
+    for t in "$@"; do kill -0 "$t" 2>/dev/null && alive=1; done
+    [ -n "$alive" ] || return 0
+    [ "$n" -gt 0 ] || return 1
+    n=$((n - 1))
+    sleep "$GS_POLL"
+  done
+}
+
+# group_term PGID: TERM a process group, then CONT it in case it is stopped.
+group_term() {
+  kill -TERM -"$1" 2>/dev/null
+  kill -CONT -"$1" 2>/dev/null
+}
+
+# group_reap PGID GRACE: group_term, then KILL the group if it is still alive
+# after GRACE seconds.
+group_reap() {
+  group_term "$1"
+  wait_gone "$2" -"$1" || kill -KILL -"$1" 2>/dev/null
+}
+
+# tree_reap PID...: stop each PID and all its descendants, TERM them (so git
+# removes its lock files), and KILL whatever is still alive after
+# GS_ABORT_GRACE. Each level is stopped before its children are listed, so
+# none forks unseen; a descendant leading its own process group (a fetch, a
+# sleeper) is signalled by group.
+tree_reap() {
+  local all= level="$*" next p targets=
+  while [ -n "$level" ]; do
+    kill -STOP $level 2>/dev/null
+    all="$all $level"
+    next=
+    for p in $level; do next="$next $(pgrep -P "$p")"; done
+    level=$(echo $next)
+  done
+  for p in $all; do
+    if [ "$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')" = "$p" ]; then
+      targets="$targets -$p"
+    else
+      targets="$targets $p"
+    fi
+  done
+  kill -TERM $targets 2>/dev/null
+  kill -CONT $targets 2>/dev/null
+  wait_gone "$GS_ABORT_GRACE" $targets || kill -KILL $targets 2>/dev/null
+}
+
+# PID of the xargs running parallel `sync --all` workers; empty otherwise.
+GS_XARGS_PID=
+
+# run_interrupted: INT/TERM handler of a run. Stops the inline fetch, then
+# xargs (frozen first so it starts no new worker) and every worker it started.
+# Each worker stops its own fetch within GS_ABORT_GRACE (plus polling); the
+# run waits 2s longer than that, then reaps stragglers (a worker stuck in a
+# foreground command defers its trap) with all their descendants, and removes
+# temp dirs of workers that died uncleanly (the run holds the lock, so no
+# other run owns them). Exiting releases the lock.
+run_interrupted() {
+  local workers
+  fetch_abort
+  if [ -n "$GS_XARGS_PID" ]; then
+    kill -STOP "$GS_XARGS_PID" 2>/dev/null
+    workers=$(pgrep -P "$GS_XARGS_PID")
+    [ -z "$workers" ] || kill -TERM $workers 2>/dev/null
+    kill -TERM "$GS_XARGS_PID" 2>/dev/null
+    kill -CONT "$GS_XARGS_PID" 2>/dev/null
+    if [ -n "$workers" ] && ! wait_gone $((GS_ABORT_GRACE + 2)) $workers; then
+      tree_reap $workers
+    fi
+    rm -rf "$GS_HOME"/fetch.*
+  fi
+  host_state_clear
+  exit 1
+}
+
+# ---- hosts ----
+# Unreachable hosts. Per-run shared state: one marker dir
+# $GS_HOME/host.<sha1(host) first 16 hex> per unreachable host, holding `name`
+# (the host) and `skips` (one "<repo>\t<remote>" line per host skip). The
+# lock-owning run removes them at run start (leftovers of a killed run), at run
+# end and on interrupt.
+
+# remote_host REPO REMOTE: prints the host of REMOTE's URL as git expands it
+# (insteadOf applies), lowercased, with the port only when the URL states one;
+# rc 1 if it has none (never grouped). Parses ssh://, git://, http(s):// and
+# scp-style [user@]host:path URLs, IPv6 in brackets. ssh aliases are kept as-is.
+remote_host() {
+  local url h
+  url=$(git -C "$1" ls-remote --get-url "$2" 2>/dev/null) || return 1
+  h=${url%%::*}
+  if [ "$h" != "$url" ]; then
+    case "$h" in ''|*[!A-Za-z0-9+.-]*) ;; *) return 1 ;; esac   # <transport>::address
+  fi
+  case "$url" in
+    ssh://*|git://*|http://*|https://*)
+      h=${url#*://}; h=${h%%/*}; h=${h##*@} ;;
+    *://*|/*|./*|../*) return 1 ;;
+    *:*)
+      h=$url
+      case "${h%%@*}" in *:*|*/*) ;; *) h=${h#*@} ;; esac
+      case "$h" in
+        \[*\]:*) h="${h%%]:*}]" ;;
+        *) h=${h%%:*}; case "$h" in */*) return 1 ;; esac ;;
+      esac
+      # [host:port] -> host:port, as ssh:// gives it; IPv6 ([::1]) keeps brackets
+      case "$h" in \[*:*:*\]) ;; \[*:*\]) h=${h#\[}; h=${h%\]} ;; esac ;;
+    *) return 1 ;;
+  esac
+  case "$h" in ''|:*|\[\]*) return 1 ;; esac
+  printf '%s\n' "$h" | tr '[:upper:]' '[:lower:]'
+}
+
+host_marker() {
+  printf '%s/host.%s\n' "$GS_HOME" "$(printf %s "$1" | shasum -a 1 | cut -c1-16)"
+}
+
+host_unreachable() { [ -d "$(host_marker "$1")" ]; }
+
+# host_mark_unreachable HOST: creates HOST's marker atomically; rc 1 if it existed.
+host_mark_unreachable() {
+  local m; m=$(host_marker "$1")
+  mkdir "$m" 2>/dev/null || return 1
+  printf '%s\n' "$1" > "$m/name"
+}
+
+# host_skip HOST REMOTE: record a host skip of REMOTE in the current repo.
+# prev_blocker_keys parses this note's format back; change both together.
+host_skip() {
+  add_note "$2: skipped (host $1 unreachable)"
+  printf '%s\t%s\n' "$SYNC_REPO" "$2" >> "$(host_marker "$1")/skips"
+  log_msg INFO "$SYNC_REPO: $2 skipped (host $1 unreachable)"
+}
+
+# is_connection_error FILE: rc 0 if fetch stderr FILE (C locale) shows a
+# connection-class failure. Server `remote:` lines are ignored: a host that
+# sends them was reached.
+is_connection_error() {
+  grep -v '^remote:' "$1" 2>/dev/null |
+    grep -qiE 'could not resolve host|connection refused|connection timed out|operation timed out|network is unreachable|no route to host|failed to connect'
+}
+
+host_state_clear() { rm -rf "$GS_HOME"/host.*; }
+
+# host_report: "<host>\t<skips>" per unreachable host with at least one host skip,
+# sorted by host. Read by the parent before host_state_clear.
+host_report() {
+  local m
+  for m in "$GS_HOME"/host.*; do
+    [ -s "$m/skips" ] || continue
+    printf '%s\t%s\n' "$(cat "$m/name")" "$(grep -c . "$m/skips")"
+  done | sort
+}
+
+# ---- sync engine ----
+SYNC_BLOCKERS=
+SYNC_NOTES=
+SYNC_RESULT=
+SYNC_FAILED_REMOTES=
+SYNC_PREV_KEYS=
+SYNC_REPO=
+
+sync_reset() {
+  SYNC_BLOCKERS=
+  SYNC_NOTES=
+  SYNC_RESULT=ok
+  SYNC_FAILED_REMOTES=
+  SYNC_PREV_KEYS=
+}
+
+# add_blocker KEY DETAIL
+add_blocker() {
+  local line="$1 ${2:-}"
+  if [ -n "$SYNC_BLOCKERS" ]; then
+    SYNC_BLOCKERS="$SYNC_BLOCKERS
+$line"
+  else
+    SYNC_BLOCKERS=$line
+  fi
+  log_msg WARN "$SYNC_REPO: blocker $line"
+}
+
+add_note() {
+  if [ -n "$SYNC_NOTES" ]; then
+    SYNC_NOTES="$SYNC_NOTES
+$1"
+  else
+    SYNC_NOTES=$1
+  fi
+}
+
+blocker_keys() {
+  [ -n "$SYNC_BLOCKERS" ] || return 0
+  printf '%s\n' "$SYNC_BLOCKERS" | awk '{print $1}'
+}
+
+first_line() {
+  printf '%s\n' "$1" | sed -n 1p
+}
+
+git_env_for() {
+  GIT_TERMINAL_PROMPT=0
+  GIT_OPTIONAL_LOCKS=0
+  export GIT_TERMINAL_PROMPT GIT_OPTIONAL_LOCKS
+  if [ -n "$GS_ORIG_SSH_SET" ]; then
+    GIT_SSH_COMMAND=$GS_ORIG_SSH_CMD
+    export GIT_SSH_COMMAND
+  elif git -C "$1" config --get core.sshCommand >/dev/null 2>&1; then
+    unset GIT_SSH_COMMAND
+  else
+    GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=30 -o ServerAliveInterval=15 -o ServerAliveCountMax=3"
+    export GIT_SSH_COMMAND
+  fi
+}
+
+# Active fetch (process group id) and its sleeper (pgid); empty when none runs.
+GS_FETCH_PGID=
+GS_SLEEPER_PGID=
+# Seconds a fetch gets to exit after TERM before KILL: on timeout, on interrupt.
+GS_FETCH_GRACE=5
+GS_ABORT_GRACE=2
+
+# fetch_bounded REPO REMOTE SECS TMPDIR: one `git fetch`, cut off after SECS.
+# The fetch and the sleeper each run in their own process group (job control
+# is on only while starting them), so signals reach every descendant (ssh,
+# credential helpers, proxies). On timeout the sleeper touches TMPDIR/timeout
+# and reaps the fetch's group (group_reap, GS_FETCH_GRACE); it does nothing if
+# this process is gone by then, as the pgid may have been reused. With a
+# controlling terminal (manual runs), a prompt on it (ssh without BatchMode,
+# a credential helper) stops the background group: the sleeper then checks
+# once a second (one `ps`) and, on a stopped member, touches TMPDIR/stopped
+# and reaps the group the same way. Returns git's exit status; stderr goes to
+# TMPDIR/err. `wait` stderr is discarded to hide job-control notices. With a
+# 5th argument URL it bounds `git ls-remote --tags --refs URL 'v*'` instead
+# (stdout to TMPDIR/out; REPO and REMOTE are unused).
+fetch_bounded() {
+  local repo=$1 r=$2 secs=$3 d=$4 url=${5:-} rc
+  rm -f "$d/timeout" "$d/stopped"
+  sig_defer
+  set -m
+  if [ -n "$url" ]; then
+    LC_ALL=C git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 ls-remote --tags --refs "$url" 'v*' >"$d/out" 2>"$d/err" &
+  else
+    LC_ALL=C git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 -C "$repo" fetch --prune --quiet "$r" >/dev/null 2>"$d/err" &
+  fi
+  GS_FETCH_PGID=$!
+  (
+    cut=timeout
+    if { : </dev/tty; } 2>/dev/null; then
+      while [ "$secs" -gt 0 ]; do
+        sleep 1
+        secs=$((secs - 1))
+        if ps -o stat= -g "$GS_FETCH_PGID" 2>/dev/null | grep -q '^T'; then
+          cut=stopped; break
+        fi
+      done
+    else
+      sleep "$secs"
+    fi
+    kill -0 "$$" 2>/dev/null || exit 0
+    : > "$d/$cut"
+    group_reap "$GS_FETCH_PGID" "$GS_FETCH_GRACE"
+    exit 0
+  ) </dev/null >/dev/null 2>&1 &
+  GS_SLEEPER_PGID=$!
+  set +m
+  sig_resume
+  wait "$GS_FETCH_PGID" 2>/dev/null
+  rc=$?
+  # Sleeper fired: let it finish the grace/KILL sequence. Otherwise stop it.
+  [ -e "$d/timeout" ] || [ -e "$d/stopped" ] || kill -TERM -"$GS_SLEEPER_PGID" 2>/dev/null
+  wait "$GS_SLEEPER_PGID" 2>/dev/null
+  GS_FETCH_PGID=
+  GS_SLEEPER_PGID=
+  return "$rc"
+}
+
+# fetch_abort: on interrupt, stop the active fetch's sleeper, reap the fetch's
+# group (group_reap, GS_ABORT_GRACE; also when the timeout already fired), and
+# remove this process's fetch temp dir.
+fetch_abort() {
+  [ -z "$GS_SLEEPER_PGID" ] || kill -TERM -"$GS_SLEEPER_PGID" 2>/dev/null
+  [ -z "$GS_FETCH_PGID" ] || group_reap "$GS_FETCH_PGID" "$GS_ABORT_GRACE"
+  rm -rf "$GS_HOME/fetch.$$"
+}
+
+sync_fetch() {
+  local repo=$1 remotes r err limit secs d host rc
+  remotes=$(git -C "$repo" remote 2>/dev/null)
+  [ -n "$remotes" ] || return 0
+  limit=$(cfg_get sync.fetchTimeout "$repo")
+  secs=$(parse_period "$limit")
+  d="$GS_HOME/fetch.$$"
+  mkdir -p "$d"
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    host=$(remote_host "$repo" "$r") || host=
+    if [ -n "$host" ] && host_unreachable "$host"; then
+      host_skip "$host" "$r"
+    else
+      fetch_bounded "$repo" "$r" "$secs" "$d"
+      rc=$?
+      if [ -e "$d/timeout" ]; then
+        add_blocker "fetch-timeout:$r" "timed out after $limit"
+      elif [ -e "$d/stopped" ]; then
+        add_blocker "fetch-failed:$r" "stopped waiting for terminal input"
+      elif [ "$rc" -ne 0 ]; then
+        err=$(cat "$d/err" 2>/dev/null)
+        # only the worker that creates the host's marker keeps the blocker; a
+        # connection failure that loses that race becomes a host skip
+        if [ -n "$host" ] && is_connection_error "$d/err" && ! host_mark_unreachable "$host"; then
+          host_skip "$host" "$r"
+        else
+          add_blocker "fetch-failed:$r" "$(first_line "$err")"
+        fi
+      else
+        continue
+      fi
+    fi
+    SYNC_FAILED_REMOTES="${SYNC_FAILED_REMOTES:+$SYNC_FAILED_REMOTES }$r"
+  done <<EOF
+$remotes
+EOF
+  rm -rf "$d"
+  return 0
+}
+
+# ff_branch_list REPO: branches to fast-forward, one per line.
+ff_branch_list() {
+  local repo=$1 cfg b head
+  cfg=$(cfg_get sync.branches "$repo")
+  if [ -n "$cfg" ]; then
+    set -f
+    for b in $cfg; do printf '%s\n' "$b"; done
+    set +f
+    return 0
+  fi
+  head=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)
+  if [ -z "$head" ] && git -C "$repo" remote 2>/dev/null | grep -qx origin; then
+    case " $SYNC_FAILED_REMOTES " in
+      *" origin "*) ;;
+      *)
+        git -C "$repo" remote set-head origin --auto >/dev/null 2>&1
+        head=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)
+        ;;
+    esac
+  fi
+  if [ -n "$head" ]; then
+    printf '%s\n' "${head#origin/}"
+    return 0
+  fi
+  for b in develop main master; do
+    if git -C "$repo" show-ref --verify -q "refs/heads/$b"; then
+      printf '%s\n' "$b"
+      return 0
+    fi
+  done
+  return 0
+}
+
+# worktree_of REPO BRANCH: path of the worktree that has BRANCH checked out; rc 1 if none.
+worktree_of() {
+  local out
+  out=$(git -C "$1" worktree list --porcelain 2>/dev/null | awk -v ref="refs/heads/$2" '
+    /^worktree / { p = substr($0, 10) }
+    $0 == "branch " ref { print p; exit }')
+  [ -n "$out" ] || return 1
+  printf '%s\n' "$out"
+}
+
+# ff_inprogress WORKTREE: prints the name of the first in-progress operation marker.
+ff_inprogress() {
+  local w=$1 n p
+  for n in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG rebase-merge rebase-apply; do
+    p=$(git -C "$w" rev-parse --git-path "$n" 2>/dev/null) || continue
+    case "$p" in /*) ;; *) p="$w/$p" ;; esac
+    if [ -e "$p" ]; then
+      printf '%s\n' "$n"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# ff_being_rebased REPO BRANCH: rc 0 if any worktree is rebasing/bisecting BRANCH.
+ff_being_rebased() {
+  local repo=$1 b=$2 w f p v wts
+  wts=$(git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+  while IFS= read -r w; do
+    [ -n "$w" ] || continue
+    for f in rebase-merge/head-name rebase-apply/head-name BISECT_START; do
+      p=$(git -C "$w" rev-parse --git-path "$f" 2>/dev/null) || continue
+      case "$p" in /*) ;; *) p="$w/$p" ;; esac
+      [ -f "$p" ] || continue
+      v=$(sed -n 1p "$p" 2>/dev/null)
+      if [ "$v" = "refs/heads/$b" ] || { [ "$f" = BISECT_START ] && [ "$v" = "$b" ]; }; then
+        return 0
+      fi
+    done
+  done <<EOF
+$wts
+EOF
+  return 1
+}
+
+# sync_ff REPO: fast-forward configured/default branches (spec "Sync algorithm" step 2).
+sync_ff() {
+  local repo=$1 b u remote old new w err name n ffco branches ahead behind
+  ffco=$(cfg_get sync.ffCheckedOut "$repo")
+  branches=$(ff_branch_list "$repo")
+  while IFS= read -r b; do
+    [ -n "$b" ] || continue
+    git -C "$repo" show-ref --verify -q "refs/heads/$b" || continue
+    u=$(git -C "$repo" rev-parse -q --verify --symbolic-full-name "$b@{upstream}" 2>/dev/null)
+    [ -n "$u" ] || continue
+    remote=$(git -C "$repo" config "branch.$b.remote" 2>/dev/null)
+    case " $SYNC_FAILED_REMOTES " in *" $remote "*) continue ;; esac
+    old=$(git -C "$repo" rev-parse "refs/heads/$b" 2>/dev/null) || continue
+    new=$(git -C "$repo" rev-parse "$u" 2>/dev/null) || continue
+    [ "$old" != "$new" ] || continue
+    ahead=$(git -C "$repo" rev-list --count "$new..$old" 2>/dev/null) || continue
+    behind=$(git -C "$repo" rev-list --count "$old..$new" 2>/dev/null) || continue
+    if [ "$behind" = 0 ]; then
+      [ "$ahead" = 0 ] || add_note "$b: ahead $ahead (not pushed)"
+      continue
+    fi
+    if [ "$ahead" != 0 ]; then
+      add_blocker "$b:diverged" "ahead $ahead, behind $behind"
+      continue
+    fi
+    if w=$(worktree_of "$repo" "$b"); then
+      if [ "$ffco" != true ]; then
+        add_note "$b: skipped (checked out)"
+        continue
+      fi
+      if name=$(ff_inprogress "$w"); then
+        add_blocker "$b:in-progress" "$name in $w"
+        continue
+      fi
+      n=$(git -C "$w" status --porcelain --untracked-files=no | wc -l | tr -d ' ')
+      if [ "$n" != 0 ]; then
+        add_blocker "$b:dirty" "$n tracked files changed in $w"
+        continue
+      fi
+      if [ "$(git -C "$w" symbolic-ref -q HEAD 2>/dev/null)" != "refs/heads/$b" ]; then
+        add_blocker "$b:ff-failed" "worktree $w switched branch"
+        continue
+      fi
+      if ! err=$(git -C "$w" merge --ff-only --no-autostash --quiet "$new" 2>&1); then
+        add_blocker "$b:ff-failed" "$(first_line "$err")"
+        continue
+      fi
+    else
+      if ff_being_rebased "$repo" "$b"; then
+        add_blocker "$b:ff-failed" "branch is being rebased/bisected"
+        continue
+      fi
+      if ! err=$(git -C "$repo" fetch --quiet . "$u:refs/heads/$b" 2>&1); then
+        add_blocker "$b:ff-failed" "$(first_line "$err")"
+        continue
+      fi
+    fi
+    log_msg INFO "$repo $b: $(printf %s "$old" | cut -c1-7)..$(printf %s "$new" | cut -c1-7)"
+  done <<EOF
+$branches
+EOF
+  return 0
+}
+
+sync_maintenance() {
+  local err
+  if ! err=$(git -C "$1" \
+      -c maintenance.gc.enabled=false \
+      -c maintenance.commit-graph.enabled=true \
+      -c maintenance.loose-objects.enabled=true \
+      -c maintenance.incremental-repack.enabled=true \
+      -c maintenance.pack-refs.enabled=true \
+      maintenance run --auto --quiet 2>&1 >/dev/null); then
+    add_blocker maintenance:failed "$(first_line "$err")"
+  fi
+  return 0
+}
+
+# status_write REPO MODE: atomically rewrite the repo's status file from SYNC_* state.
+status_write() {
+  local repo=$1 mode=$2 sf tmp last line wi=
+  sf=$(status_file "$repo")
+  # Carry the watch install time over; read with the shell, not a git process
+  # per repo per run (git writes it as "<tab>watchInstalled = <time>").
+  if [ -f "$sf" ]; then
+    while IFS= read -r line; do
+      # Anchored on the key: blocker/note values may contain the same text.
+      case "$line" in [[:blank:]]'watchInstalled = '*) wi=${line#*watchInstalled = } ;; esac
+    done < "$sf"
+  fi
+  tmp="$GS_STATUS_DIR/.tmp.$$"
+  mkdir -p "$GS_STATUS_DIR" || return 1
+  if [ "$SYNC_RESULT" = ok ]; then
+    last=$(now)
+  else
+    last=$(status_field "$repo" lastSuccess)
+  fi
+  rm -f "$tmp"
+  git config -f "$tmp" status.path "$repo"
+  git config -f "$tmp" status.mode "$mode"
+  git config -f "$tmp" status.lastRun "$(now)"
+  [ -z "$last" ] || git config -f "$tmp" status.lastSuccess "$last"
+  git config -f "$tmp" status.result "$SYNC_RESULT"
+  [ -z "$wi" ] || git config -f "$tmp" status.watchInstalled "$wi"
+  if [ -n "$SYNC_BLOCKERS" ]; then
+    while IFS= read -r line; do
+      git config -f "$tmp" --add status.blocker "$line"
+    done <<EOF
+$SYNC_BLOCKERS
+EOF
+  fi
+  if [ -n "$SYNC_NOTES" ]; then
+    while IFS= read -r line; do
+      git config -f "$tmp" --add status.note "$line"
+    done <<EOF
+$SYNC_NOTES
+EOF
+  fi
+  mv -f "$tmp" "$sf"
+}
+
+# sync_repo REPO LISTED
+sync_repo() {
+  local repo=$1 listed=$2 mode
+  SYNC_REPO=$repo
+  sync_reset
+  if [ ! -d "$repo" ]; then
+    SYNC_RESULT=missing
+    log_msg WARN "$repo: missing"
+    mode=$(cfg_get sync.mode)
+  elif ! is_repo "$repo"; then
+    SYNC_RESULT=error
+    mode=$(cfg_get sync.mode)
+    add_blocker repo:invalid "not a git repository"
+  else
+    mode=$(cfg_get sync.mode "$repo")
+    git_env_for "$repo"
+    if mode_fetches "$mode"; then
+      sync_fetch "$repo"
+    fi
+    if [ "$mode" = fast-forward ]; then
+      sync_ff "$repo"
+    fi
+    sync_maintenance "$repo"
+    if [ -n "$SYNC_BLOCKERS" ]; then
+      SYNC_RESULT=blocked
+    fi
+  fi
+  if [ "$listed" = 1 ]; then
+    SYNC_PREV_KEYS=$(prev_blocker_keys "$(status_file "$repo")")
+    status_write "$repo" "$mode"
+  fi
+  log_msg INFO "$repo: $SYNC_RESULT"
+  return 0
+}
+
+# sync_one_report REPO LISTED RUNFILE: sync one repo, print its summary line
+# (manual runs only) and append "<result>\t<new blocker keys>\t<repo>" to
+# RUNFILE as one write, so parallel workers never interleave within a line.
+# Blocker keys never contain tabs, so the tab separator is safe.
+sync_one_report() {
+  local repo=$1 keys new
+  SYNC_PREV_KEYS=
+  sync_repo "$repo" "$2" </dev/null
+  if [ "$GS_JOB" = 0 ]; then
+    keys=$(blocker_keys | paste -sd, -)
+    if [ -n "$keys" ]; then
+      printf '%s: %s (%s)\n' "$repo" "$SYNC_RESULT" "$keys"
+    else
+      printf '%s: %s\n' "$repo" "$SYNC_RESULT"
+    fi
+  fi
+  new=$(new_blocker_keys)
+  # "-" stands for "no new keys": tab is IFS whitespace, so an empty middle
+  # field would be swallowed by `read`.
+  printf '%s\t%s\t%s\n' "$SYNC_RESULT" "${new:--}" "$repo" >> "$3"
+}
+
+# jitter_sleep: wait a random 0..sync.jitter seconds (fractional).
+jitter_sleep() {
+  local max
+  max=$(cfg_get sync.jitter)
+  max=${max%s}
+  [ "$max" -gt 0 ] 2>/dev/null || return 0
+  # In the background so that `wait` lets TERM be handled at once.
+  sig_defer
+  sleep "$(awk -v m="$max" -v s="$$" 'BEGIN { srand(s); printf "%.2f", rand() * m }')" &
+  GS_JITTER_PID=$!
+  sig_resume
+  wait "$GS_JITTER_PID"
+  GS_JITTER_PID=
+}
+
+# PID of a worker's jitter sleep while it runs; empty otherwise.
+GS_JITTER_PID=
+
+# worker_interrupted: TERM handler of a worker.
+worker_interrupted() {
+  [ -z "$GS_JITTER_PID" ] || kill "$GS_JITTER_PID" 2>/dev/null
+  fetch_abort
+  exit 1
+}
+
+# cmd___sync_one JOB RUNFILE REPO: xargs worker for parallel `sync --all`.
+# Only TERM is trapped: workers inherit an ignored INT (xargs runs as an
+# asynchronous list without job control), which a shell cannot trap.
+cmd___sync_one() {
+  GS_JOB=$1
+  GS_SIG_HANDLER=worker_interrupted
+  trap 'on_signal' TERM
+  jitter_sleep
+  sync_one_report "$3" 1 "$2"
+}
+
+# ---- agent ----
+self_path() {
+  local d
+  d=$(cd -P "$(dirname "$0")" && pwd) || return 1
+  echo "$d/$(basename "$0")"
+}
+
+xml_escape() {
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
+}
+
+agent_write_plist() {
+  local self secs
+  self=$(self_path) || die "cannot resolve own path"
+  secs=$(parse_period "$(cfg_get sync.period)")
+  mkdir -p "$GS_AGENTS_DIR" || die "cannot create $GS_AGENTS_DIR"
+  {
+    printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>'
+    printf '%s\n' '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+    printf '%s\n' '<plist version="1.0">' '<dict>'
+    printf '  <key>Label</key>\n  <string>%s</string>\n' "$(xml_escape "$GS_LABEL")"
+    printf '  <key>ProgramArguments</key>\n  <array>\n'
+    printf '    <string>%s</string>\n' "$(xml_escape "$self")" sync --all --job
+    printf '  </array>\n'
+    printf '  <key>StartInterval</key>\n  <integer>%s</integer>\n' "$secs"
+    printf '  <key>RunAtLoad</key>\n  <true/>\n'
+    printf '  <key>EnvironmentVariables</key>\n  <dict>\n'
+    printf '    <key>PATH</key>\n    <string>%s</string>\n' "$(xml_escape "${PATH-}")"
+    printf '    <key>GIT_SYNC_HOME</key>\n    <string>%s</string>\n' "$(xml_escape "$GS_HOME")"
+    printf '  </dict>\n'
+    printf '  <key>StandardOutPath</key>\n  <string>%s</string>\n' "$(xml_escape "$GS_LAUNCHD_LOG")"
+    printf '  <key>StandardErrorPath</key>\n  <string>%s</string>\n' "$(xml_escape "$GS_LAUNCHD_LOG")"
+    printf '%s\n' '</dict>' '</plist>'
+  } > "$GS_PLIST" || die "cannot write $GS_PLIST"
+}
+
+agent_loaded() {
+  $GS_LAUNCHCTL print "gui/$(id -u)/$GS_LABEL" >/dev/null 2>&1
+}
+
+agent_reload_if_installed() {
+  if [ -f "$GS_PLIST" ]; then cmd_start >/dev/null; fi
+}
+
+# ---- notifications ----
+notify() {
+  if [ -n "${GIT_SYNC_NOTIFY_CMD:-}" ]; then
+    "$GIT_SYNC_NOTIFY_CMD" "$1" "$2" </dev/null >/dev/null 2>&1 ||
+      log_msg WARN "notification failed"
+  else
+    osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' "$1" "$2" </dev/null >/dev/null 2>&1 ||
+      log_msg WARN "notification failed"
+  fi
+  return 0
+}
+
+notify_wanted() {
+  local w found=1
+  [ "$GS_JOB" = 1 ] || return 1
+  [ "$(cfg_get notify.enabled)" = true ] || return 1
+  set -f
+  for w in $(cfg_get notify.events); do
+    if [ "$w" = "$1" ]; then found=0; fi
+  done
+  set +f
+  return "$found"
+}
+
+# A run sends at most one notification, at the end: newly blocked repos (event
+# `blocked`) and/or the run summary (event `finished`). notify_repo only
+# collects; notify_run_end sends.
+NOTIFY_NEW_BLOCKED=   # "; "-separated "<repo>: <key>, <key>"
+NOTIFY_NEW_COUNT=0
+NOTIFY_HOSTS=        # "; <host> unreachable (N skipped)" per reported host
+
+# prev_blocker_keys STATUS_FILE: the blocker keys of a repo's previous run, one
+# per line. A host skip of <remote> counts as fetch-failed:<remote>, so an outage
+# whose blocker moves to another repo between runs is not "newly blocked".
+# The sed matches the note written by host_skip; change both together.
+prev_blocker_keys() {
+  git config -f "$1" --get-all status.blocker 2>/dev/null | awk '{print $1}'
+  git config -f "$1" --get-all status.note 2>/dev/null |
+    sed -n 's/^\(.*\): skipped (host .* unreachable)$/fetch-failed:\1/p'
+}
+
+# new_blocker_keys: comma-separated blocker keys of the repo just synced that
+# were not in its previous status file (SYNC_PREV_KEYS); empty if none.
+new_blocker_keys() {
+  local k new=
+  for k in $(blocker_keys); do
+    if ! printf '%s\n' "$SYNC_PREV_KEYS" | grep -qxF -- "$k"; then
+      new=${new:+$new, }$k
+    fi
+  done
+  printf '%s' "$new"
+}
+
+# notify_collect REPO NEW_KEYS: remember a newly blocked repo for notify_run_end.
+notify_collect() {
+  [ -n "$2" ] || return 0
+  notify_wanted blocked || return 0
+  NOTIFY_NEW_COUNT=$((NOTIFY_NEW_COUNT + 1))
+  NOTIFY_NEW_BLOCKED=${NOTIFY_NEW_BLOCKED:+$NOTIFY_NEW_BLOCKED; }"$(basename "$1"): $2"
+  NOTIFY_LAST_REPO=$(basename "$1") NOTIFY_LAST_KEYS=$2
+  return 0
+}
+
+notify_run_end() {
+  local title msg summary=
+  if notify_wanted finished; then
+    summary="$(( $1 + $2 + $3 )) repos: $1 ok, $2 blocked, $3 failed$NOTIFY_HOSTS"
+  fi
+  if [ "$NOTIFY_NEW_COUNT" -eq 1 ]; then
+    title="git-sync: $NOTIFY_LAST_REPO" msg=$NOTIFY_LAST_KEYS
+  elif [ "$NOTIFY_NEW_COUNT" -gt 1 ]; then
+    title="git-sync: $NOTIFY_NEW_COUNT repos newly blocked" msg=$NOTIFY_NEW_BLOCKED
+  elif [ -n "$summary" ]; then
+    notify "git-sync" "$summary"
+    return 0
+  else
+    return 0
+  fi
+  notify "$title" "$msg${summary:+ — $summary}"
+}
+
+# ---- commands ----
+# sh_quote STR: STR single-quoted for eval.
+sh_quote() {
+  local s=$1 out=
+  while :; do
+    case "$s" in
+      *\'*) out="$out${s%%\'*}'\\''"; s=${s#*\'} ;;
+      *) break ;;
+    esac
+  done
+  printf "'%s%s'" "$out" "$s"
+}
+
+# args_expand CMD ARG...: the one argument routine of all commands. Sets
+# GS_ARGS so that `eval "set -- $GS_ARGS"` leaves the flags (combined short
+# flags split: -vl -> -v -l), then `--`, then the positional arguments. `--`
+# ends option parsing; -h/--help anywhere before it shows CMD's help, exit 0.
+args_expand() {
+  local cmd=$1 flags= pos= a rest c help=0 dd=0
+  shift
+  for a in "$@"; do
+    if [ "$dd" = 1 ]; then
+      pos="$pos $(sh_quote "$a")"
+      continue
+    fi
+    case "$a" in
+      --) dd=1 ;;
+      -h|--help) help=1 ;;
+      --*) flags="$flags $(sh_quote "$a")" ;;
+      -?*)
+        rest=${a#-}
+        while [ -n "$rest" ]; do
+          c=${rest%"${rest#?}"}
+          rest=${rest#?}
+          [ "$c" != h ] || help=1
+          flags="$flags $(sh_quote "-$c")"
+        done ;;
+      *) pos="$pos $(sh_quote "$a")" ;;
+    esac
+  done
+  if [ "$help" = 1 ]; then
+    help_cmd "$cmd"
+    exit 0
+  fi
+  GS_ARGS="$flags -- $pos"
+}
+
+cmd_help() {
+  local topic
+  args_expand help "$@"
+  eval "set -- $GS_ARGS"
+  [ "$1" = -- ] || usage_die help "unknown option: $1"
+  shift
+  [ $# -le 1 ] || usage_die help "too many arguments"
+  topic=${1:-}
+  if [ -n "$topic" ]; then help_cmd "$topic"; else help_top; fi
+}
+
+help_top() {
+  cat <<'EOF'
+Usage: git-sync <command> [args]
+
+Commands:
+  install        Add a repo, or every repo in a folder, to the sync list
+  uninstall      Remove a repo, or every repo in a folder, from the sync list, or stop watching a folder
+  list           List synced repos, watched roots and exclusions
+  status         Show the sync status of one repo or of all repos
+  start          Load the launchd agent
+  stop           Unload the launchd agent
+  config         Show or change configuration
+  sync           Sync one repo or all listed repos
+  notifications  Show or toggle notifications
+  update         Install the latest release, if newer
+  help           Show this help, or the help of a command
+
+--version shows the installed release.
+Run 'git-sync <command> --help' for its options.
+EOF
+}
+
+# help_cmd CMD: the usage block of CMD (the hidden __sync-one has none).
+# Synopsis lines (from "Usage:" to the blank line) are guarded against the
+# README usage block by a test.
+help_cmd() {
+  case "$1" in
+    install) cat <<'EOF'
+Usage: git-sync install [<path>]
+       git-sync install -r|-w|-rw <dir>
+
+Add a repo (default: the current one) to the sync list.
+
+Options:
+  -r, --root  Add every repo directly inside <dir> now (depth 1)
+  -w, --watch Watch <dir>: its repos, and new clones, are added at every sync
+              --all
+  -h, --help  Show this help
+EOF
+    ;;
+    uninstall) cat <<'EOF'
+Usage: git-sync uninstall [<path>]
+       git-sync uninstall -r|-w|-rw <dir>
+
+Remove a repo (default: the current one) from the sync list.
+
+Options:
+  -r, --root  Remove every listed repo directly inside <dir>
+  -w, --watch Stop watching <dir> and drop its exclusions; its repos stay
+  -h, --help  Show this help
+EOF
+    ;;
+    list) cat <<'EOF'
+Usage: git-sync list [-w]
+
+List synced repos, watched roots and exclusions.
+
+Options:
+  -w, --watched Only the watched roots, one per line
+  -h, --help    Show this help
+EOF
+    ;;
+    status) cat <<'EOF'
+Usage: git-sync status [<path>]
+       git-sync status --all [--verbose] [--list-order]
+
+Show the sync status of a repo (default: the current one), or the agent state
+and the sync status of all repos.
+
+Options:
+  -a, --all        All repos and the agent state
+  -v, --verbose    With --all: more detail per repo
+  -l, --list-order With --all: list repos in sync-list order
+  -h, --help       Show this help
+EOF
+    ;;
+    start) cat <<'EOF'
+Usage: git-sync start
+
+Load the launchd agent that runs sync --all periodically.
+
+Options:
+  -h, --help Show this help
+EOF
+    ;;
+    stop) cat <<'EOF'
+Usage: git-sync stop
+
+Unload and remove the launchd agent.
+
+Options:
+  -h, --help Show this help
+EOF
+    ;;
+    config) cat <<'EOF'
+Usage: git-sync config [--global] [--unset] [<key> [<value>]]
+
+Show or change configuration.
+
+Options:
+  -g, --global  Use the global config instead of the repo's
+  -u, --unset   Remove <key>
+  -h, --help    Show this help
+
+Use -- before a <value> that starts with a dash.
+EOF
+    ;;
+    sync) cat <<'EOF'
+Usage: git-sync sync [<path> | --all]
+
+Sync the current (or given) repo, or all listed repos.
+
+Options:
+  -a, --all  Sync every listed repo
+  -h, --help Show this help
+EOF
+    ;;
+    notifications) cat <<'EOF'
+Usage: git-sync notifications [enable|disable]
+
+Show or toggle notifications.
+
+Options:
+  -h, --help Show this help
+EOF
+    ;;
+    update) cat <<'EOF'
+Usage: git-sync update [-y]
+
+Install the latest release, if newer.
+
+Options:
+  -y, --yes  Do not ask before installing
+  -h, --help Show this help
+EOF
+    ;;
+    help) cat <<'EOF'
+Usage: git-sync help [<command>]
+
+Show the list of commands, or the help of one command.
+
+Options:
+  -h, --help Show this help
+EOF
+    ;;
+    *) usage_die "" "unknown command: $1" ;;
+  esac
+}
+
+# init_home: create GS_HOME and its status dir, private to the user (logs and
+# status hold repo paths and fetch errors). Run by every command that writes
+# there, so an older, looser folder is tightened too.
+init_home() {
+  mkdir -p "$GS_STATUS_DIR" || die "cannot create $GS_STATUS_DIR"
+  chmod 700 "$GS_HOME" 2>/dev/null || warn "cannot set permissions of $GS_HOME"
+}
+
+# dir_flags CMD ARG...: the -r/--root and -w/--watch options of install and
+# uninstall. Sets DF_ROOT, DF_WATCH and GS_ARGS (the quoted <dir>/<target>, if any);
+# with either flag exactly one <dir> is required, else at most one <target>.
+dir_flags() {
+  local cmd=$1
+  shift
+  DF_ROOT=0 DF_WATCH=0
+  args_expand "$cmd" "$@"
+  eval "set -- $GS_ARGS"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) shift; break ;;
+      -r|--root) DF_ROOT=1 ;;
+      -w|--watch) DF_WATCH=1 ;;
+      *) usage_die "$cmd" "unknown option: $1" ;;
+    esac
+    shift
+  done
+  [ $# -le 1 ] || usage_die "$cmd" "too many arguments"
+  if [ "$DF_ROOT" = 1 ] || [ "$DF_WATCH" = 1 ]; then
+    [ $# -eq 1 ] || usage_die "$cmd" "<dir> is required with --root/--watch"
+  fi
+  GS_ARGS=
+  [ $# -eq 0 ] || GS_ARGS=$(sh_quote "$1")
+}
+
+cmd_install() {
+  local root watch
+  dir_flags install "$@"
+  eval "set -- $GS_ARGS"
+  root=$DF_ROOT watch=$DF_WATCH
+  init_home
+  if [ "$root" = 1 ] || [ "$watch" = 1 ]; then
+    install_root "$1" "$root" "$watch"
+    return
+  fi
+  local target=${1:-.} repo
+  repo=$(resolve_repo "$target") || die "not a git repository: $target"
+  if is_linked_worktree "$target"; then
+    warn "linked worktree; installed main worktree $repo instead"
+    log_msg WARN "install: $target is a linked worktree; installed $repo"
+  fi
+  if repo_listed "$repo"; then
+    install_unexclude "$repo"
+    echo "Already installed: $repo"
+    return 0
+  fi
+  git config -f "$GS_CONFIG" --add sync.repo "$repo" || die "cannot write $GS_CONFIG"
+  log_msg INFO "install: $repo"
+  install_unexclude "$repo"
+  if git -C "$repo" remote | grep -qx origin &&
+     ! git -C "$repo" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null; then
+    GIT_TERMINAL_PROMPT=0 git -C "$repo" remote set-head origin --auto >/dev/null 2>&1 ||
+      warn "could not determine origin/HEAD for $repo"
+  fi
+  echo "Installed: $repo"
+}
+
+# install_unexclude REPO: an explicit install undoes the repo's exclusion.
+# Called only once REPO is in the sync list, so a failed write never loses it.
+install_unexclude() {
+  repo_excluded "$1" || return 0
+  git config -f "$GS_CONFIG" --fixed-value --unset-all sync.exclude "$1" || die "cannot write $GS_CONFIG"
+  log_msg INFO "install: $1 no longer excluded"
+}
+
+# install_root DIR ROOT WATCH: with ROOT=1, install the children of DIR now;
+# with WATCH=1, add DIR to the watched roots (their repos then come with the
+# next sync --all, unless ROOT=1 installed them already).
+install_root() {
+  local dir rc=0 root_dir=$1 root=$2 watch=$3
+  [ -d "$root_dir" ] || die "not a directory: $root_dir"
+  if [ "$watch" = 0 ]; then
+    install_children "$root_dir"
+    return
+  fi
+  dir=$(cd -P -- "$root_dir" && pwd) || die "cannot read $root_dir"
+  # Also on an already-watched root, so a fresh clone is picked up right away.
+  [ "$root" = 0 ] || install_children "$dir" 1 || rc=$?
+  if root_watched "$dir"; then
+    echo "Already watched: $dir"
+  else
+    git config -f "$GS_CONFIG" --add sync.root "$dir" || die "cannot write $GS_CONFIG"
+    log_msg INFO "watch: $dir"
+    echo "Watching: $dir"
+  fi
+  [ "$root" = 1 ] || echo "Its repos are installed at the next 'git-sync sync --all'."
+  return "$rc"
+}
+
+# repo_children DIR: the immediate subdirectories of DIR that are git working
+# trees (have a .git dir or file), one per line. Hidden folders are skipped.
+# The one depth-1 rule shared by `install -r` and the watch scan.
+repo_children() {
+  local child
+  for child in "$1"/*/; do
+    child=${child%/}
+    [ -d "$child" ] && [ -e "$child/.git" ] && printf '%s\n' "$child"
+  done
+  return 0
+}
+
+# watched_root_of REPO: prints the watched root whose scan reaches REPO, directly
+# or through a child that resolves to it (symlink, linked worktree); rc 1 if none.
+watched_root_of() {
+  local root child
+  root=$(dirname "$1")
+  if root_watched "$root"; then
+    printf '%s\n' "$root"
+    return 0
+  fi
+  while IFS= read -r root; do
+    [ -n "$root" ] || continue
+    while IFS= read -r child; do
+      [ -n "$child" ] || continue
+      if [ "$(resolve_repo "$child")" = "$1" ]; then
+        printf '%s\n' "$root"
+        return 0
+      fi
+    done <<EOF
+$(repo_children "$root")
+EOF
+  done <<EOF
+$(list_roots)
+EOF
+  return 1
+}
+
+# canon_path PATH: PATH with symlinks resolved; if PATH does not exist (or is
+# not a directory), only its parent is resolved.
+canon_path() {
+  local p parent
+  if p=$(cd -P -- "$1" 2>/dev/null && pwd); then
+    printf '%s\n' "$p"
+    return 0
+  fi
+  p=${1%/}
+  if parent=$(cd -P -- "$(dirname -- "$p")" 2>/dev/null && pwd); then
+    printf '%s/%s\n' "$parent" "$(basename -- "$p")"
+  else
+    printf '%s\n' "$p"
+  fi
+}
+
+# install_children DIR [ALLOW_EMPTY]: installs every immediate subdirectory of
+# DIR that is a git working tree (has a .git dir or file). Not recursive beyond
+# depth 1. ALLOW_EMPTY=1: finding no repos is not an error.
+install_children() {
+  local dir=$1 allow_empty=${2:-0} child repo out found=0 added=0 already=0 failed=0 excluded=0 excl nl='
+'
+  [ -d "$dir" ] || die "not a directory: $dir"
+  # Read once; children are resolved only when there are exclusions to check.
+  excl=$(list_excludes)
+  while IFS= read -r child; do
+    [ -n "$child" ] || continue
+    found=$((found + 1))
+    # Excluded repos stay out; only `install <repo>` brings one back.
+    if [ -n "$excl" ] && repo=$(resolve_repo "$child"); then
+      case "$nl$excl$nl" in
+        *"$nl$repo$nl"*) excluded=$((excluded + 1)); continue ;;
+      esac
+    fi
+    # Subshell: cmd_install calls die on failure; keep going with the rest.
+    if out=$(cmd_install -- "$child"); then
+      echo "$out"
+      case "$out" in
+        "Already installed:"*) already=$((already + 1)) ;;
+        *) added=$((added + 1)) ;;
+      esac
+    else
+      failed=$((failed + 1))
+    fi
+  done <<EOF
+$(repo_children "$dir")
+EOF
+  [ "$found" -gt 0 ] || [ "$allow_empty" = 1 ] || die "no git repositories found in $dir"
+  echo "$added installed, $already already installed, $failed failed, $excluded excluded"
+  [ "$failed" -eq 0 ]
+}
+
+# watch_scan: install every new repo found directly inside a watched root
+# (repo_children, as `install -r`). Runs under the lock, so no duplicates.
+watch_scan() {
+  local root child repo sf known nl='
+'
+  # Listed and excluded paths, read once. Both are canonical main-worktree
+  # paths, so a child already among them needs no git call at all.
+  known="$nl$(list_repos)$nl$(list_excludes)$nl"
+  # Warnings never change the exit code or notifications; stderr only in manual runs.
+  list_roots | while IFS= read -r root; do
+    if ! [ -d "$root" ] || ! [ -r "$root" ] || ! [ -x "$root" ]; then
+      log_msg WARN "watched root missing or unreadable: $root"
+      [ "$GS_JOB" = 1 ] || warn "watched root missing or unreadable: $root"
+      continue
+    fi
+    while IFS= read -r child; do
+      [ -n "$child" ] || continue
+      case "$known" in *"$nl$child$nl"*) continue ;; esac
+      if ! repo=$(resolve_repo "$child"); then
+        log_msg WARN "skipped $child: not a usable repository (watched root $root)"
+        continue
+      fi
+      case "$known" in *"$nl$repo$nl"*) continue ;; esac
+      if ! git config -f "$GS_CONFIG" --add sync.repo "$repo" 2>/dev/null; then
+        log_msg WARN "could not install $repo (watched root $root): cannot write $GS_CONFIG"
+        continue
+      fi
+      known="$known$repo$nl"
+      log_msg INFO "installed $repo (watched root $root)"
+      # Install time drives the 24h `new` note in status; status_write keeps it.
+      sf=$(status_file "$repo")
+      mkdir -p "$GS_STATUS_DIR" && rm -f "$sf" &&
+        git config -f "$sf" status.path "$repo" &&
+        git config -f "$sf" status.watchInstalled "$(now)"
+    done <<EOF
+$(repo_children "$root")
+EOF
+  done
+}
+
+# unwatch_dir DIR: stop watching DIR and drop the exclusions directly inside
+# it; its repos stay. DIR may be gone already: canon_path then resolves only
+# its parent. Dies if DIR is not a watched root.
+unwatch_dir() {
+  local dir ex
+  dir=$(canon_path "$1")
+  root_watched "$dir" || die "not a watched root: $dir"
+  git config -f "$GS_CONFIG" --fixed-value --unset-all sync.root "$dir" || die "cannot write $GS_CONFIG"
+  log_msg INFO "unwatch: $dir"
+  echo "Unwatched: $dir"
+  while IFS= read -r ex; do
+    [ -n "$ex" ] && [ "$(dirname "$ex")" = "$dir" ] || continue
+    git config -f "$GS_CONFIG" --fixed-value --unset-all sync.exclude "$ex" || die "cannot write $GS_CONFIG"
+    log_msg INFO "unwatch: $ex no longer excluded"
+  done <<EOF2
+$(list_excludes)
+EOF2
+}
+
+# uninstall_children DIR: uninstall every listed repo whose parent folder is
+# DIR (as `uninstall <repo>` does, so a watched root excludes them). DIR may be
+# gone already. ALLOW_EMPTY=1: finding none is not an error.
+uninstall_children() {
+  local dir repo out found=0 done_=0 failed=0 allow_empty=${2:-0}
+  dir=$(canon_path "$1")
+  while IFS= read -r repo; do
+    [ -n "$repo" ] && [ "$(dirname "$repo")" = "$dir" ] || continue
+    found=$((found + 1))
+    # Subshell: cmd_uninstall calls die on failure; keep going with the rest.
+    if out=$(cmd_uninstall -- "$repo"); then
+      echo "$out"
+      done_=$((done_ + 1))
+    else
+      failed=$((failed + 1))
+    fi
+  done <<EOF2
+$(list_repos)
+EOF2
+  [ "$found" -gt 0 ] || [ "$allow_empty" = 1 ] || die "no listed repositories in $dir"
+  echo "$done_ uninstalled, $failed failed"
+  [ "$failed" -eq 0 ]
+}
+
+cmd_uninstall() {
+  local root watch
+  dir_flags uninstall "$@"
+  eval "set -- $GS_ARGS"
+  root=$DF_ROOT watch=$DF_WATCH
+  if [ "$root" = 1 ] || [ "$watch" = 1 ]; then
+    # The watch goes first, so uninstalling the repos creates no exclusions.
+    if [ "$watch" = 1 ]; then
+      if [ "$root" = 1 ]; then
+        root_watched "$(canon_path "$1")" && unwatch_dir "$1"
+        uninstall_children "$1" 1
+      else
+        unwatch_dir "$1"
+      fi
+    else
+      uninstall_children "$1"
+    fi
+    return
+  fi
+  local target=${1:-.} repo wroot=
+  if [ -d "$target" ] && repo=$(resolve_repo "$target"); then
+    :
+  else
+    repo=$(canon_path "$target")
+  fi
+  repo_listed "$repo" || die "not in sync list: $repo"
+  # Reachable from a watched root: exclude it so the next scan doesn't add it
+  # back. Excluded before unlisting, so a concurrent scan (uninstall takes no
+  # lock) always sees it as listed or excluded, never as new.
+  if ! repo_excluded "$repo" && wroot=$(watched_root_of "$repo"); then
+    git config -f "$GS_CONFIG" --add sync.exclude "$repo" || die "cannot write $GS_CONFIG"
+    log_msg INFO "exclude: $repo"
+  else
+    wroot=
+  fi
+  # --unset-all: an install racing a watch scan (neither shares the run lock
+  # with the other's write) can list a repo twice.
+  git config -f "$GS_CONFIG" --fixed-value --unset-all sync.repo "$repo" || die "cannot write $GS_CONFIG"
+  git -C "$repo" config --remove-section git-sync 2>/dev/null
+  rm -f "$(status_file "$repo")"
+  log_msg INFO "uninstall: $repo"
+  echo "Uninstalled: $repo"
+  [ -z "$wroot" ] || echo "Excluded from watched root $wroot"
+}
+
+cmd_list() {
+  local watch=0
+  args_expand list "$@"
+  eval "set -- $GS_ARGS"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) shift; break ;;
+      -w|--watched) watch=1 ;;
+      *) usage_die list "unknown option: $1" ;;
+    esac
+    shift
+  done
+  [ $# -eq 0 ] || usage_die list "too many arguments"
+  if [ "$watch" = 1 ]; then
+    list_roots
+    return 0
+  fi
+  list_repo_lines
+  list_section "Watched roots:" "$(list_roots)"
+  list_section "Excluded:" "$(list_excludes)"
+  return 0
+}
+
+# list_section HEADER LINES: a blank line, HEADER, then LINES indented; nothing if empty.
+list_section() {
+  [ -n "$2" ] || return 0
+  printf '\n%s\n' "$1"
+  printf '%s\n' "$2" | sed 's/^/  /'
+}
+
+list_repo_lines() {
+  local repo mode result
+  if [ -z "$(list_repos)" ]; then
+    echo "No repos."
+    return 0
+  fi
+  list_repos | while IFS= read -r repo; do
+    if [ -d "$repo" ]; then
+      mode=$(cfg_get sync.mode "$repo")
+      result=$(status_field "$repo" result)
+      [ -n "$result" ] || result=never
+    else
+      mode=$(cfg_get sync.mode)
+      result=missing
+    fi
+    printf '%s  %s  %s\n' "$repo" "$mode" "$result"
+  done
+}
+
+cmd_sync() {
+  local all=0 repo n=0 ok=0 blocked=0 failed=0 rc=0 keys line entries listed path= runfile result hosts host count noun report online=0
+  args_expand sync "$@"
+  eval "set -- $GS_ARGS"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) shift; break ;;
+      -a|--all) all=1 ;;
+      --job) GS_JOB=1 ;;
+      *) usage_die sync "unknown option: $1" ;;
+    esac
+    shift
+  done
+  [ $# -le 1 ] || usage_die sync "too many arguments"
+  path=${1:-}
+  [ "$all" = 0 ] || [ -z "$path" ] || usage_die sync "use either --all or <path>"
+  init_home
+  # --all reads its entries after the watch scan, under the lock.
+  if [ -n "$path" ]; then
+    repo=$(resolve_repo "$path") || die "not a git repository: $path"
+    entries=$repo
+  elif [ "$all" = 0 ]; then
+    repo=$(resolve_repo .) || usage_die sync "not in a git repository; use 'git-sync sync --all'"
+    entries=$repo
+  fi
+  log_rotate
+  log_msg INFO "git-sync $(version_string)"
+  if ! lock_acquire; then
+    log_msg INFO "another run in progress"
+    echo "another run in progress"
+    return 0
+  fi
+  if [ "$all" = 1 ]; then
+    watch_scan
+    entries=$(list_repos)
+  fi
+  if [ "$(cfg_get sync.disableOfflineCheck)" != true ] && needs_offline_check "$entries"; then
+    if ! has_default_route; then
+      log_msg INFO "offline, run skipped"
+      streak_record
+      [ "$GS_JOB" = 1 ] && return 0
+      echo "offline"
+      return 1
+    fi
+    online=1
+  fi
+  n=$(printf '%s' "$entries" | grep -c .)
+  log_msg INFO "run start ($n repos)"
+  if [ "$all" = 0 ]; then
+    if repo_listed "$repo"; then
+      listed=1
+    else
+      listed=0
+      echo "hint: not in sync list; run 'git-sync install $repo' to track it" >&2
+    fi
+  else
+    listed=1
+  fi
+  # The lock guarantees no other run; leftovers are from a killed run.
+  rm -f "$GS_HOME"/run.*
+  host_state_clear
+  runfile="$GS_HOME/run.$$"
+  : > "$runfile" || die "cannot write $runfile"
+  if [ "$all" = 1 ]; then
+    # Parallel: up to sync.jobs workers, each after a random jitter delay.
+    # In the background so that `wait` lets INT/TERM be handled at once.
+    sig_defer
+    printf '%s\n' "$entries" | grep . | tr '\n' '\0' |
+      xargs -0 -n 1 -P "$(cfg_get sync.jobs)" "$(self_path)" __sync-one "$GS_JOB" "$runfile" &
+    GS_XARGS_PID=$!
+    sig_resume
+    wait "$GS_XARGS_PID"
+    GS_XARGS_PID=
+  else
+    sync_one_report "$repo" "$listed" "$runfile"
+  fi
+  while IFS="$(printf '\t')" read -r result keys line; do
+    case "$result" in
+      '') continue ;; # empty runfile still yields one blank heredoc line
+      ok) ok=$((ok + 1)) ;;
+      blocked) blocked=$((blocked + 1)); rc=1 ;;
+      *) failed=$((failed + 1)); rc=1 ;;
+    esac
+    [ "$keys" != - ] || keys=
+    notify_collect "$line" "$keys"
+  done <<EOF
+$(sort -t "$(printf '\t')" -k3 "$runfile")
+EOF
+  # A completed run ends any offline streak if it passed the check (even if no repo
+  # then synced) or synced a repo (ok or blocked). An interrupted run never gets here.
+  if [ "$online" = 1 ] || [ $((ok + blocked)) -gt 0 ]; then streak_clear; fi
+  hosts=$(host_report)
+  rm -f "$runfile"
+  host_state_clear
+  # One report per unreachable host that caused host skips.
+  while IFS="$(printf '\t')" read -r host count; do
+    [ -n "$host" ] || continue
+    if [ "$count" = 1 ]; then noun=remote; else noun=remotes; fi
+    report="$host: unreachable, $count $noun skipped"
+    log_msg WARN "$report"
+    [ "$GS_JOB" = 1 ] || echo "$report"
+    NOTIFY_HOSTS="$NOTIFY_HOSTS; $host unreachable ($count skipped)"
+  done <<EOF
+$hosts
+EOF
+  # A worker that died without reporting counts as failed.
+  if [ $((ok + blocked + failed)) -lt "$n" ]; then
+    log_msg ERROR "$((n - ok - blocked - failed)) repo(s) did not report a result"
+    failed=$((n - ok - blocked)); rc=1
+  fi
+  log_msg INFO "run end: $ok ok, $blocked blocked, $failed failed"
+  if command -v notify_run_end >/dev/null 2>&1; then notify_run_end "$ok" "$blocked" "$failed"; fi
+  return "$rc"
+}
+
+cmd_config() {
+  local global=0 unset=0 key= val= nargs=0 repo= name target k v src msg
+  args_expand config "$@"
+  eval "set -- $GS_ARGS"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) shift; break ;;
+      -g|--global) global=1 ;;
+      -u|--unset) unset=1 ;;
+      *) usage_die config "unknown option: $1" ;;
+    esac
+    shift
+  done
+  [ $# -le 2 ] || usage_die config "too many arguments"
+  nargs=$#
+  key=${1:-}
+  val=${2:-}
+
+  if [ "$global" -eq 0 ]; then repo=$(in_repo_root) || repo=; fi
+
+  if [ "$nargs" -eq 0 ]; then
+    [ "$unset" -eq 0 ] || usage_die config "--unset requires a key"
+    for k in sync.period sync.mode sync.branches sync.ffCheckedOut sync.fetchTimeout sync.jobs sync.jitter sync.disableOfflineCheck log.maxSize notify.enabled notify.events; do
+      v=$(cfg_get "$k" "$repo")
+      src=$(cfg_source "$k" "$repo")
+      if [ "$src" = default ] && [ "$k" = sync.branches ]; then
+        echo "$k = $v (default: repository default branch)"
+      else
+        echo "$k = $v ($src)"
+      fi
+    done
+    return 0
+  fi
+
+  case "$key" in
+    sync.repo|sync.root|sync.exclude)
+      if [ "$nargs" -ge 2 ] || [ "$unset" -eq 1 ]; then
+        usage_die config "$key is managed by 'git-sync install/uninstall'"
+      fi
+      git config -f "$GS_CONFIG" --get-all "$key"
+      return ;;
+  esac
+
+  if ! cfg_known "$key"; then
+    usage_die config "unknown key: $key"
+  fi
+
+  if [ "$nargs" -eq 1 ] && [ "$unset" -eq 0 ]; then
+    cfg_get "$key" "$repo"
+    return $?
+  fi
+
+  if [ "$unset" -eq 0 ]; then
+    msg=$(validate_value "$key" "$val" 2>&1 >/dev/null) || usage_die config "${msg#git-sync: }"
+  fi
+
+  if [ "$global" -eq 1 ]; then
+    target=global
+    name=$key
+  else
+    [ -n "$repo" ] || usage_die config "not in a git repository; use --global"
+    target=repo
+    name=$(cfg_repo_name "$key") || usage_die config "$key is global-only; use --global"
+  fi
+
+  if [ "$unset" -eq 1 ]; then
+    if [ "$target" = global ]; then
+      [ -f "$GS_CONFIG" ] || return 0
+      git config -f "$GS_CONFIG" --unset "$name"
+    else
+      git -C "$repo" config --unset "$name"
+    fi
+    case $? in 0|5) ;; *) die "cannot unset $key" ;; esac
+  else
+    if [ "$target" = global ]; then
+      init_home
+      git config -f "$GS_CONFIG" "$name" "$val" || die "cannot write $key"
+    else
+      git -C "$repo" config "$name" "$val" || die "cannot write $key"
+    fi
+  fi
+
+  if [ "$target" = global ] && [ "$key" = sync.period ]; then
+    if command -v agent_reload_if_installed >/dev/null 2>&1; then agent_reload_if_installed; fi
+  fi
+  return 0
+}
+
+# args_none CMD ARG...: CMD takes no arguments.
+args_none() {
+  local cmd=$1
+  shift
+  args_expand "$cmd" "$@"
+  eval "set -- $GS_ARGS"
+  [ "$1" = -- ] || usage_die "$cmd" "unknown option: $1"
+  [ $# -eq 1 ] || usage_die "$cmd" "too many arguments"
+}
+
+cmd_start() {
+  local period
+  args_none start "$@"
+  init_home
+  agent_write_plist
+  : > "$GS_LAUNCHD_LOG"
+  $GS_LAUNCHCTL bootout "gui/$(id -u)/$GS_LABEL" >/dev/null 2>&1
+  $GS_LAUNCHCTL bootstrap "gui/$(id -u)" "$GS_PLIST" || die "launchctl bootstrap failed"
+  period=$(cfg_get sync.period)
+  log_msg INFO "agent started (every $period)"
+  echo "Started (every $period)"
+}
+
+cmd_stop() {
+  args_none stop "$@"
+  $GS_LAUNCHCTL bootout "gui/$(id -u)/$GS_LABEL" >/dev/null 2>&1
+  rm -f "$GS_PLIST"
+  log_msg INFO "agent stopped"
+  echo "Stopped"
+}
+
+cmd_notifications() {
+  local val=
+  args_expand notifications "$@"
+  eval "set -- $GS_ARGS"
+  [ "$1" = -- ] || usage_die notifications "unknown option: $1"
+  shift
+  [ $# -le 1 ] || usage_die notifications "too many arguments"
+  case "${1:-}" in
+    "") ;;
+    enable) val=true ;;
+    disable) val=false ;;
+    *) usage_die notifications "unknown argument: $1 (expected enable or disable)" ;;
+  esac
+  if [ -n "$val" ]; then
+    init_home
+    git config -f "$GS_CONFIG" notify.enabled "$val" || die "cannot write notify.enabled"
+  fi
+  if [ "$(cfg_get notify.enabled)" = true ]; then
+    echo "enabled ($(cfg_get notify.events))"
+  else
+    echo disabled
+  fi
+}
+
+# status_render VERBOSE LIST_ORDER [REPO]: the per-repo part of `status`, of
+# every listed repo or only of REPO (an installed repo) when given. One awk pass
+# reads the repo list and every status file (matched by status.path), so the
+# cost does not grow by a process per repo.
+#
+# Compact: at most two lines per repo — "<result> <time ago> <path>" in aligned
+# columns, then blocker keys if any, else notes if any. Verbose: every field.
+# Order: blocked, error, missing, then the rest (list order within a group);
+# LIST_ORDER=1 keeps plain list order.
+status_render() {
+  local verbose=$1 list_order=$2 only=${3-} repo i=0 exists mode gmode
+  gmode=$(cfg_get sync.mode)
+  set --
+  for f in "$GS_STATUS_DIR"/*; do [ -f "$f" ] && set -- "$@" "$f"; done
+  { if [ -n "$only" ]; then printf '%s\n' "$only"; else list_repos; fi; } | while IFS= read -r repo; do
+    i=$((i + 1))
+    if [ -d "$repo" ]; then exists=1; else exists=0; fi
+    mode=
+    # Mode for repos without a status file (verbose only).
+    if [ "$verbose" = 1 ] && [ "$exists" = 1 ]; then
+      mode=$(git -C "$repo" config --get git-sync.mode 2>/dev/null) || mode=$gmode
+    fi
+    printf '%s\t%s\t%s\t%s\n' "$i" "$exists" "${mode:-$gmode}" "$repo"
+  done | awk -v verbose="$verbose" -v list_order="$list_order" -v now="$(date +%s)" \
+             -v home="$HOME" -f /dev/fd/3 - "$@" 3<<'AWK'
+# git-config value: drop unescaped quotes, unescape \" \\ \n \t.
+function unq(v,   out, i, c) {
+  out = ""
+  for (i = 1; i <= length(v); i++) {
+    c = substr(v, i, 1)
+    if (c == "\\" && i < length(v)) {
+      i++; c = substr(v, i, 1)
+      if (c == "n") c = "\n"; else if (c == "t") c = "\t"
+      out = out c; continue
+    }
+    if (c == "\"") continue
+    out = out c
+  }
+  return out
+}
+# "2026-10-01T15:33:46+0200" -> epoch seconds, or -1.
+function iso2epoch(s,   y, m, d, era, yoe, mp, doy, doe, e, off) {
+  if (s !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9][+-][0-9][0-9][0-9][0-9]$/) return -1
+  y = substr(s, 1, 4) + 0; m = substr(s, 6, 2) + 0; d = substr(s, 9, 2) + 0
+  if (m <= 2) y--
+  era = int(y / 400); yoe = y - era * 400
+  mp = (m + 9) % 12
+  doy = int((153 * mp + 2) / 5) + d - 1
+  doe = yoe * 365 + int(yoe / 4) - int(yoe / 100) + doy
+  e = (era * 146097 + doe - 719468) * 86400 \
+      + substr(s, 12, 2) * 3600 + substr(s, 15, 2) * 60 + substr(s, 18, 2)
+  off = substr(s, 21, 2) * 3600 + substr(s, 23, 2) * 60
+  return substr(s, 20, 1) == "+" ? e - off : e + off
+}
+function ago(s,   e, secs, n, unit) {
+  if (s == "") return "never"
+  e = iso2epoch(s)
+  if (e < 0) return "unknown"
+  secs = now - e
+  if (secs < 60) return "< 1m ago"
+  if (secs < 3600) { n = int(secs / 60); unit = "minute" }
+  else if (secs < 86400) { n = int(secs / 3600); unit = "hour" }
+  else { n = int(secs / 86400); unit = "day" }
+  return n " " unit (n == 1 ? "" : "s") " ago"
+}
+FILENAME == "-" {
+  split($0, a, "\t")
+  n++; idx[n] = a[1]; ex[n] = a[2]; cmode[n] = a[3]
+  rp[n] = substr($0, length(a[1]) + length(a[2]) + length(a[3]) + 4)
+  next
+}
+FNR == 1 { p = "" ; delete f }
+/^[ \t]*[A-Za-z]+[ \t]*=/ {
+  k = $0; sub(/^[ \t]*/, "", k); sub(/[ \t]*=.*/, "", k); k = tolower(k)
+  v = $0; sub(/^[^=]*=[ \t]?/, "", v); v = unq(v)
+  if (k == "path") p = v
+  else f[k] = (k == "blocker" || k == "note") && (k in f) ? f[k] "\001" v : v
+}
+# Each file ends with its fields collected; store them under its path.
+{ if (p != "") for (k in f) S[p, k] = f[k] }
+END {
+  ind = "                        "
+  for (r = 0; r <= 3; r++) {
+    for (j = 1; j <= n; j++) {
+      repo = rp[j]
+      # A watch install writes a status file before the first sync: no result yet.
+      res = !ex[j] ? "missing" : ((repo, "result") in S ? S[repo, "result"] : "pending")
+      rank = list_order ? 0 : (res == "blocked" ? 0 : res == "error" ? 1 : res == "missing" ? 2 : 3)
+      if (rank != r) continue
+      shown = repo
+      if (index(repo, home "/") == 1) shown = "~" substr(repo, length(home) + 1)
+      blk = (repo, "blocker") in S ? S[repo, "blocker"] : ""
+      nts = (repo, "note") in S ? S[repo, "note"] : ""
+      # `new`: installed by a watch less than 24h ago. Shown even when blocked.
+      isnew = 0
+      if ((repo, "watchinstalled") in S) {
+        e = iso2epoch(S[repo, "watchinstalled"])
+        if (e >= 0 && now - e < 86400) { isnew = 1; nts = "new" (nts != "" ? "\001" nts : "") }
+      }
+      if (!verbose) {
+        printf "%-8s %-14s %s\n", res, ago((repo, "lastrun") in S ? S[repo, "lastrun"] : ""), shown
+        if (!ex[j]) continue
+        if (blk != "") {
+          cnt = split(blk, b, "\001"); line = ""
+          for (q = 1; q <= cnt; q++) { sub(/ .*/, "", b[q]); line = line (q > 1 ? ", " : "") b[q] }
+          print ind "blocked by: " line (isnew ? "; note: new" : "")
+        } else if (nts != "") {
+          gsub("\001", "; ", nts); print ind "note: " nts
+        }
+        continue
+      }
+      if (printed++) print ""
+      print repo
+      if (!ex[j]) { print "  result:        missing"; continue }
+      print "  mode:          " ((repo, "mode") in S ? S[repo, "mode"] : cmode[j])
+      print "  result:        " (res == "pending" ? "never" : res)
+      print "  last run:      " ((repo, "lastrun") in S ? S[repo, "lastrun"] : "never")
+      print "  last success:  " ((repo, "lastsuccess") in S ? S[repo, "lastsuccess"] : "never")
+      if (blk != "") { cnt = split(blk, b, "\001"); for (q = 1; q <= cnt; q++) print "  blocker:       " b[q] }
+      if (nts != "") { cnt = split(nts, b, "\001"); for (q = 1; q <= cnt; q++) print "  note:          " b[q] }
+    }
+  }
+}
+AWK
+}
+
+cmd_status() {
+  local verbose=0 list_order=0 all=0 path= span
+  args_expand status "$@"
+  eval "set -- $GS_ARGS"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) shift; break ;;
+      -v|--verbose) verbose=1 ;;
+      -l|--list-order) list_order=1 ;;
+      -a|--all) all=1 ;;
+      *) usage_die status "unknown option: $1" ;;
+    esac
+    shift
+  done
+  [ $# -le 1 ] || usage_die status "too many arguments"
+  path=${1:-}
+  [ "$all" = 0 ] || [ -z "$path" ] || usage_die status "use either --all or <path>"
+  [ "$all" = 1 ] || [ "$list_order" = 0 ] || usage_die status "--list-order needs --all"
+  [ "$all" = 1 ] || [ "$verbose" = 0 ] || usage_die status "--verbose needs --all"
+  if [ "$all" = 0 ]; then
+    status_local "$path"
+    return 0
+  fi
+  if agent_loaded; then echo "Agent:         loaded"; else echo "Agent:         not loaded"; fi
+  echo "Period:        $(cfg_get sync.period)"
+  if [ "$(cfg_get notify.enabled)" = true ]; then
+    echo "Notifications: enabled ($(cfg_get notify.events))"
+  else
+    echo "Notifications: disabled"
+  fi
+  if span=$(offline_span); then echo "Offline:       $span"; fi
+  if [ -z "$(list_repos)" ]; then
+    echo "No repos."
+    return 0
+  fi
+  status_render "$verbose" "$list_order"
+}
+
+# offline_span: prints "skipped since <first skip> (last <latest skip>)"; rc 1
+# when no offline streak is recorded.
+offline_span() {
+  local since last
+  since=$(streak_read since) || return 1
+  last=$(streak_read lastSkip) || last=$since
+  echo "skipped since $since (last $last)"
+}
+
+# status_warnings: staleness warnings, for listed and pending-watch-install repos.
+status_warnings() {
+  local span
+  if ! agent_loaded; then echo "agent not loaded"; fi
+  if span=$(offline_span); then echo "offline: $span"; fi
+}
+
+# status_local [PATH]: the report for the repo containing PATH (default: the
+# current directory). Rc 0 in every reported state.
+status_local() {
+  local repo root
+  if [ -n "$1" ]; then
+    repo=$(resolve_repo "$1") || die "not a git repository: $1"
+  else
+    repo=$(resolve_repo .) || usage_die status "not in a git repository; use 'git-sync status --all'"
+  fi
+  root=$(dirname "$repo")
+  if repo_listed "$repo"; then
+    status_render 1 0 "$repo"
+    if root_watched "$root"; then echo "  watched root:  $root"; fi
+    status_warnings
+    return 0
+  fi
+  echo "$repo"
+  if repo_excluded "$repo"; then
+    if root_watched "$root"; then
+      echo "excluded from watched root $root (run 'git-sync install' to add it back)"
+    else
+      echo "excluded (run 'git-sync install' to add it back)"
+    fi
+  elif root_watched "$root"; then
+    echo "watched ($root), not installed yet: the next 'sync --all' installs it"
+    status_warnings
+  else
+    echo "not installed (run 'git-sync install')"
+  fi
+}
+
+# ---- update ----
+# release_url TAG FILE: where FILE (CHANGELOG.md, install.sh, archive.tar.gz) of
+# release TAG is downloaded from; GIT_SYNC_DOWNLOAD_URL/TAG/FILE replaces it (tests).
+release_url() {
+  if [ -n "${GIT_SYNC_DOWNLOAD_URL:-}" ]; then
+    echo "$GIT_SYNC_DOWNLOAD_URL/$1/$2"
+  elif [ "$2" = archive.tar.gz ]; then
+    echo "https://github.com/Ilya1vanov/git-sync/archive/$1.tar.gz"
+  else
+    echo "https://raw.githubusercontent.com/Ilya1vanov/git-sync/$1/$2"
+  fi
+}
+
+# update_fail REASON: a lookup or download that failed; nothing was changed.
+update_fail() {
+  echo "git-sync: could not look up the latest release ($1). Nothing was changed." >&2
+  exit 1
+}
+
+# update_get URL FILE SECS: downloads URL to FILE, or fails the update.
+update_get() {
+  curl -fsSL --max-time "$3" "$1" -o "$2" 2>/dev/null || update_fail "cannot download $1"
+}
+
+cmd_update() {
+  local yes=0 self dir secs limit tmp tags newer latest v ans
+  args_expand update "$@"
+  eval "set -- $GS_ARGS"
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) shift; break ;;
+      -y|--yes) yes=1 ;;
+      *) usage_die update "unknown option: $1" ;;
+    esac
+    shift
+  done
+  [ $# -eq 0 ] || usage_die update "too many arguments"
+  self=$(self_path) || die "cannot resolve own path"
+  dir=$(dirname "$self")
+  [ ! -e "$dir/install.sh" ] ||
+    die "this copy runs from a clone; run 'git pull' and 'sh install.sh' there instead."
+  limit=$(cfg_get sync.fetchTimeout)
+  secs=$(parse_period "$limit")
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/git-sync-update.XXXXXX") || die "cannot create a temp dir"
+  trap 'rm -rf "$tmp"' EXIT
+  trap 'exit 1' HUP INT TERM
+  git_env_for /
+  fetch_bounded "" "" "$secs" "$tmp" "${GIT_SYNC_RELEASES_URL:-https://github.com/Ilya1vanov/git-sync}"
+  if [ -e "$tmp/timeout" ]; then
+    update_fail "timed out after $limit"
+  elif [ -s "$tmp/err" ] && ! grep -q 'refs/tags/' "$tmp/out"; then
+    update_fail "$(first_line "$(cat "$tmp/err")")"
+  fi
+  tags=$(sed -n 's|^[0-9a-f]*[[:space:]]*refs/tags/v\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$|\1|p' "$tmp/out")
+  [ -n "$tags" ] || update_fail "no releases found"
+  # releases newer than the running version, newest first
+  newer=$(printf '%s\n' "$tags" | awk -F. -v cur="$GS_VERSION" '
+    BEGIN { split(cur, c, "."); k = c[1] * 1e12 + c[2] * 1e6 + c[3] }
+    $1 * 1e12 + $2 * 1e6 + $3 > k { printf "%.0f %s\n", $1 * 1e12 + $2 * 1e6 + $3, $0 }' | sort -rn | awk '{print $2}')
+  if [ -z "$newer" ]; then
+    echo "git-sync $GS_VERSION is up to date."
+    return 0
+  fi
+  latest=$(printf '%s\n' "$newer" | sed -n 1p)
+  update_get "$(release_url "v$latest" CHANGELOG.md)" "$tmp/CHANGELOG.md" "$secs"
+  echo "git-sync $latest is available (you have $GS_VERSION)."
+  for v in $newer; do
+    echo
+    awk -v h="## v$v" '/^## /{on = (index($0, h " ") == 1 || $0 == h)} on && NF' "$tmp/CHANGELOG.md"
+  done
+  echo
+  if [ "$yes" = 0 ]; then
+    if [ -t 0 ]; then
+      printf 'Update now? [y/N] '
+      read -r ans || ans=
+      case "$ans" in
+        y|Y|yes|YES) ;;
+        *) echo "Update cancelled. Nothing was changed."; return 0 ;;
+      esac
+    else
+      echo "Run 'git-sync update --yes' to install it."
+      return 0
+    fi
+  fi
+  update_get "$(release_url "v$latest" install.sh)" "$tmp/install.sh" "$secs"
+  update_get "$(release_url "v$latest" archive.tar.gz)" "$tmp/archive.tar.gz" "$secs"
+  # install.sh reads from stdin, so it runs as the one-liner: it replaces the
+  # copy that ran and reloads a loaded agent onto it.
+  GIT_SYNC_REF="v$latest" GIT_SYNC_ARCHIVE_URL="file://$tmp/archive.tar.gz" PREFIX=$dir sh < "$tmp/install.sh"
+}
+
+# ---- dispatch ----
+cmd=${1:-help}
+case "$cmd" in
+  -h|--help) help_top ;;
+  help) [ $# -eq 0 ] || shift; cmd_help "$@" ;;
+  --version) echo "git-sync $(version_string)" ;;
+  install) shift; cmd_install "$@" ;;
+  uninstall) shift; cmd_uninstall "$@" ;;
+  list) shift; cmd_list "$@" ;;
+  status) shift; cmd_status "$@" ;;
+  start) shift; cmd_start "$@" ;;
+  stop) shift; cmd_stop "$@" ;;
+  config) shift; cmd_config "$@" ;;
+  sync) shift; cmd_sync "$@" ;;
+  __sync-one) shift; cmd___sync_one "$@" ;;
+  notifications) shift; cmd_notifications "$@" ;;
+  update) shift; cmd_update "$@" ;;
+  *) usage_die "" "unknown command: $cmd" ;;
+esac

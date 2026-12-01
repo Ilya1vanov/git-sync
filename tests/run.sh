@@ -7,7 +7,7 @@ FAILS=0
 PASSES=0
 
 # --- tests ---
-GS_COMMANDS="install uninstall list status start stop config sync notifications help"
+GS_COMMANDS="install uninstall list status start stop config sync notifications update help"
 test_help() {
   out=$(gs help) && assert_contains "$out" "Usage: git-sync" && assert_contains "$out" "notifications" &&
   assert_contains "$out" "Run 'git-sync <command> --help' for its options."
@@ -102,7 +102,7 @@ Run 'git-sync config --help' for usage."
 }
 test_hints_command_descriptions_match_help() {
   local c d
-  for c in install uninstall list status start stop config sync notifications help; do
+  for c in install uninstall list status start stop config sync notifications update help; do
     d=$(gs help | sed -n "s/^  $c  *//p")
     assert_contains "$(hints)" "$(printf '%s\t%s' "$c" "$d")" || return 1
   done
@@ -119,7 +119,7 @@ test_hints_short_flags_as_long() {
   assert_eq "$(hints config -gu | grep -c '^sync.period')" 1
 }
 test_usage_errors_unified() {
-  for c in "install a b" "uninstall a b" "list x" "notifications enable x" "start foo" "stop foo" "status a b" "sync a b" "config a b c"; do
+  for c in "install a b" "uninstall a b" "list x" "notifications enable x" "update foo" "start foo" "stop foo" "status a b" "sync a b" "config a b c"; do
     set -- $c
     gs "$@" >/dev/null 2>"$T/err"; rc=$?
     assert_eq "$rc" 2 "$c exit" &&
@@ -2153,7 +2153,7 @@ test_stale_runfile_removed() {
 }
 test_hints_commands() {
   out=$(hints) &&
-  assert_eq "$(echo "$out" | cut -f1 | tr '\n' ' ')" "install uninstall list status start stop config sync notifications --version help " &&
+  assert_eq "$(echo "$out" | cut -f1 | tr '\n' ' ')" "install uninstall list status start stop config sync notifications update --version help " &&
   assert_contains "$out" "$(printf 'sync\tSync one repo or all listed repos')" &&
   assert_not_contains "$out" "__sync-one"
 }
@@ -2355,6 +2355,154 @@ test_helpers_require_root() {
   local out
   out=$(env -u ROOT sh -c '. "$1"' _ "$ROOT/tests/helpers.sh" 2>&1) && { fail "sourcing without ROOT succeeded"; return 1; }
   assert_contains "$out" "ROOT"
+}
+
+# --- update ---
+# make_updates VERSION...: a bare $T/releases.git with a v<VERSION> tag per argument,
+# a file:// tree $T/dl/v<VERSION>/{CHANGELOG.md,install.sh,archive.tar.gz} per release
+# (the changelog lists every release up to it), and the running copy "$T/b in/git-sync"
+# at 0.1.0, outside any clone.
+make_updates() {
+  local v all= d
+  git init -q --bare "$T/releases.git" && git init -q "$T/relwork" &&
+  git -C "$T/relwork" commit -q --allow-empty -m init || return 1
+  for v in "$@"; do
+    d=$T/dl/v$v
+    mkdir -p "$d" "$T/stage/git-sync-$v" &&
+    sed "s/^GS_VERSION=.*/GS_VERSION='$v'/" "$ROOT/git-sync" > "$T/stage/git-sync-$v/git-sync" &&
+    cp "$COMP" "$T/stage/git-sync-$v/" &&
+    tar -czf "$d/archive.tar.gz" -C "$T/stage" "git-sync-$v" &&
+    cp "$ROOT/install.sh" "$d/install.sh" &&
+    all="## v$v (2026-01-01)
+
+- Change $v.
+
+$all" &&
+    printf '# Changelog\n\n%s' "$all" > "$d/CHANGELOG.md" &&
+    git -C "$T/relwork" tag -a "v$v" -m "v$v" || return 1
+  done
+  { [ $# -eq 0 ] || git -C "$T/relwork" push -q "$T/releases.git" --tags; } &&
+  mkdir -p "$T/b in" && sed "s/^GS_VERSION=.*/GS_VERSION='0.1.0'/" "$ROOT/git-sync" > "$T/b in/git-sync" &&
+  chmod 755 "$T/b in/git-sync"
+}
+# upd ARG...: the running copy's command, pointed at the local releases and downloads.
+upd() {
+  GIT_SYNC_RELEASES_URL="$T/releases.git" GIT_SYNC_DOWNLOAD_URL="file://$T/dl" XDG_DATA_HOME="$T/share" \
+    "$T/b in/git-sync" "$@"
+}
+test_update_up_to_date() {
+  make_updates 0.1.0 &&
+  assert_eq "$(upd update </dev/null)" "git-sync 0.1.0 is up to date."
+}
+test_update_ignores_non_release_tags_and_picks_highest_semver() {
+  make_updates 0.2.0 0.10.0 0.9.0 &&
+  git -C "$T/relwork" tag nightly && git -C "$T/relwork" tag v1.0.0-rc1 &&
+  git -C "$T/relwork" push -q "$T/releases.git" --tags &&
+  assert_contains "$(upd update </dev/null)" "git-sync 0.10.0 is available (you have 0.1.0)."
+}
+test_update_without_terminal_lists_changes_only() {
+  make_updates 0.1.0 0.2.0 0.3.0 && out=$(upd update </dev/null) && rc=$? &&
+  assert_eq "$rc" 0 &&
+  assert_contains "$out" "git-sync 0.3.0 is available (you have 0.1.0)." &&
+  assert_contains "$out" "Change 0.3.0." && assert_contains "$out" "Change 0.2.0." &&
+  assert_not_contains "$out" "Change 0.1.0." &&
+  case $out in *"Change 0.3.0."*"Change 0.2.0."*) ;; *) fail "newest first expected in: $out" ;; esac &&
+  assert_contains "$out" "Run 'git-sync update --yes' to install it." &&
+  assert_not_contains "$out" "Update now?" &&
+  assert_eq "$(upd --version)" "git-sync 0.1.0"
+}
+test_update_yes_installs_latest_over_the_running_copy() {
+  make_updates 0.1.0 0.2.0 0.3.0 && out=$(upd update -y </dev/null) &&
+  assert_contains "$out" "git-sync updated 0.1.0 → 0.3.0" &&
+  assert_eq "$(upd --version)" "git-sync 0.3.0" &&
+  assert_file "$T/share/git-sync/git-sync-completion.sh" &&
+  assert_eq "$(ls "$T/b in")" "git-sync" &&
+  assert_eq "$(upd update --yes </dev/null)" "git-sync 0.3.0 is up to date."
+}
+test_update_reloads_a_loaded_agent() {
+  make_updates 0.1.0 0.2.0 && upd start >/dev/null &&
+  upd update -y </dev/null >/dev/null &&
+  assert_eq "$(grep -c '^bootstrap' "$T/launchctl.calls")" 2 &&
+  assert_eq "$(plutil -extract ProgramArguments.0 raw "$GIT_SYNC_AGENTS_DIR/com.git-sync.agent.plist")" "$T/b in/git-sync"
+}
+test_update_moves_a_branch_install_to_the_release() {
+  make_updates 0.1.0 0.2.0 && make_archive && GIT_SYNC_REF=feature oneliner >/dev/null &&
+  assert_eq "$("$T/b in/git-sync" --version)" "$(gs --version)" &&
+  upd update -y </dev/null >/dev/null &&
+  assert_eq "$(upd --version)" "git-sync 0.2.0"
+}
+test_install_sh_release_ref_reports_updated() {
+  make_archive && oneliner >/dev/null &&
+  sed "s/^GS_VERSION=.*/GS_VERSION='9.9.9'/" "$T/src/git-sync" > "$T/src/g" && mv "$T/src/g" "$T/src/git-sync" &&
+  git -C "$T/src" commit -qam next &&
+  git -C "$T/src" archive --prefix=git-sync-v9.9.9/ -o "$T/archive.tar.gz" HEAD &&
+  assert_contains "$(GIT_SYNC_REF=v9.9.9 oneliner)" "git-sync updated 0.0.0 → 9.9.9"
+}
+test_update_failed_lookup_changes_nothing() {
+  make_updates 0.1.0 0.2.0 &&
+  GIT_SYNC_RELEASES_URL="$T/missing.git" GIT_SYNC_DOWNLOAD_URL="file://$T/dl" "$T/b in/git-sync" update -y </dev/null >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 1 &&
+  assert_contains "$(cat "$T/err")" "git-sync: could not look up the latest release (" &&
+  assert_contains "$(cat "$T/err")" "Nothing was changed." &&
+  assert_eq "$(upd --version)" "git-sync 0.1.0"
+}
+test_update_no_releases_is_a_failed_lookup() {
+  make_updates && upd update </dev/null >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 1 && assert_contains "$(cat "$T/err")" "could not look up the latest release (no releases found)"
+}
+test_update_failed_download_changes_nothing() {
+  make_updates 0.1.0 0.2.0 && rm "$T/dl/v0.2.0/archive.tar.gz" &&
+  upd update -y </dev/null >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 1 &&
+  assert_contains "$(cat "$T/err")" "git-sync: could not look up the latest release (" &&
+  assert_contains "$(cat "$T/err")" "Nothing was changed." &&
+  assert_eq "$(upd --version)" "git-sync 0.1.0" &&
+  rm "$T/dl/v0.2.0/CHANGELOG.md" &&
+  upd update </dev/null >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 1 && assert_contains "$(cat "$T/err")" "Nothing was changed."
+}
+test_update_refuses_in_a_clone() {
+  make_updates 0.1.0 0.2.0 &&
+  GIT_SYNC_RELEASES_URL="$T/releases.git" GIT_SYNC_DOWNLOAD_URL="file://$T/dl" "$GS" update -y </dev/null >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 1 &&
+  assert_contains "$(cat "$T/err")" "git pull" && assert_contains "$(cat "$T/err")" "sh install.sh"
+}
+test_update_usage_and_help() {
+  assert_contains "$(gs update -h)" "Install the latest release, if newer." &&
+  assert_contains "$(gs update --help)" "--yes" &&
+  gs update foo >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 2 && assert_contains "$(cat "$T/err")" "git-sync update: too many arguments"
+}
+test_update_completion_offers_yes() {
+  assert_contains "$(hints update)" "--yes" &&
+  assert_not_contains "$(hints update -y)" "--yes" &&
+  assert_not_contains "$(hints update --yes)" "--yes"
+}
+# update_asks ANSWER: runs `update` on a terminal and types ANSWER at the prompt.
+update_asks() {
+  cat > "$T/ask.exp" <<'EOF'
+set timeout 20
+lassign $argv answer cmd
+spawn -noecho sh -c $cmd
+expect "Update now? \[y/N\]"
+send "$answer\r"
+expect eof
+EOF
+  expect -f "$T/ask.exp" "$1" "GIT_SYNC_RELEASES_URL='$T/releases.git' GIT_SYNC_DOWNLOAD_URL='file://$T/dl' XDG_DATA_HOME='$T/share' '$T/b in/git-sync' update"
+}
+test_update_asks_and_installs_on_yes() {
+  command -v expect >/dev/null || { echo "    (skipped: no expect)" >&2; return 0; }
+  make_updates 0.1.0 0.2.0 && out=$(update_asks y) &&
+  assert_contains "$out" "git-sync 0.2.0 is available (you have 0.1.0)." &&
+  assert_eq "$(upd --version)" "git-sync 0.2.0"
+}
+test_update_declined_changes_nothing() {
+  command -v expect >/dev/null || { echo "    (skipped: no expect)" >&2; return 0; }
+  make_updates 0.1.0 0.2.0 && out=$(update_asks n) &&
+  assert_contains "$out" "Update cancelled. Nothing was changed." &&
+  assert_eq "$(upd --version)" "git-sync 0.1.0" &&
+  out=$(update_asks "") && assert_contains "$out" "Update cancelled." &&
+  assert_eq "$(upd --version)" "git-sync 0.1.0"
 }
 
 # --- release.sh ---

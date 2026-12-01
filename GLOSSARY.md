@@ -23,8 +23,8 @@ _Avoid_: install
 A `vX.Y.Z` tag on `main`; what users get by default.
 
 **Update**:
-Re-running setup to get newer code. A loaded agent is reloaded onto the new copy.
-_Avoid_: upgrade
+Moving git-sync to a newer release, with `git-sync update` or by re-running setup. A loaded agent is reloaded onto the new copy.
+_Avoid_: upgrade, channel
 
 **Removal**:
 Taking git-sync off a machine.

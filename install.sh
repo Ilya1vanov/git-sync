@@ -5,7 +5,7 @@
 # Dev mode, when run as a file named install.sh with git-sync beside it
 # (`sh install.sh` in a clone): sets up those files.
 # One-liner mode, otherwise (`curl ... | sh`, `sh < install.sh`): downloads the
-# GitHub archive of ${GIT_SYNC_REF:-main};
+# GitHub archive of ${GIT_SYNC_REF:-main} (a branch or a release tag);
 # GIT_SYNC_ARCHIVE_URL replaces the archive URL (for tests).
 #
 # Everything is downloaded and staged before any file is replaced. A loaded
@@ -30,7 +30,7 @@ main() {
   if [ "$mode" = dev ]; then
     src=$(cd -P "$(dirname "$0")" && pwd) || die "cannot resolve $(dirname "$0")"
   else
-    download "${GIT_SYNC_ARCHIVE_URL:-https://github.com/Ilya1vanov/git-sync/archive/refs/heads/${GIT_SYNC_REF:-main}.tar.gz}"
+    download "${GIT_SYNC_ARCHIVE_URL:-https://github.com/Ilya1vanov/git-sync/archive/${GIT_SYNC_REF:-main}.tar.gz}"
     src=$TMP/src
   fi
   [ -f "$src/git-sync" ] && [ -f "$src/git-sync-completion.sh" ] ||
@@ -61,7 +61,7 @@ main() {
     echo "Set up git-sync $new in $bin and $hints"
   elif [ "$old" = "$new" ]; then
     echo "git-sync ${new%% *} is up to date (reinstalled)"
-  elif [ "$mode" = oneliner ] && [ -z "${GIT_SYNC_REF:-}" ]; then
+  elif [ "$mode" = oneliner ] && case "${GIT_SYNC_REF:-}" in ''|v[0-9]*) true ;; *) false ;; esac; then
     echo "git-sync updated $old → $new"
   else
     echo "git-sync changed $old → $new"

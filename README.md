@@ -37,13 +37,33 @@ Every `sync` logs it at INFO when it starts.
 
 ## Update
 
-Re-run the setup line. It prints `git-sync updated <old> → <new>`, or
-`git-sync <commit> is up to date (reinstalled)` when nothing changed (the
+`git-sync update` moves git-sync to the latest release. It lists the release
+tags with `git ls-remote` (the same non-interactive, stall-proof git settings
+as fetches, bounded by `sync.fetchTimeout`) and picks the highest `vX.Y.Z`:
+
+- Already on it: `git-sync X.Y.Z is up to date.`
+- Newer: it prints `git-sync A.B.C is available (you have X.Y.Z).`, the
+  changelog entries of every newer release (newest first), and asks
+  `Update now? [y/N]`. `-y` / `--yes` skips the question. Without a terminal
+  and without `-y` it prints what is available and
+  `Run 'git-sync update --yes' to install it.`, changes nothing and exits 0.
+- Installing replaces the copy that ran (same folder) with that release's
+  setup, and reloads a loaded agent onto it.
+- Run from a clone (an `install.sh` beside `git-sync`) it refuses: use
+  `git pull` and `sh install.sh` there. A failed lookup or download prints
+  `git-sync: could not look up the latest release (...). Nothing was changed.`
+  and exits 1.
+
+A branch install (see below) is moved to the latest release once it is newer.
+
+Re-running the setup line also updates. It prints `git-sync updated <old> → <new>`, or
+`git-sync <version> is up to date (reinstalled)` when nothing changed (the
 files are still rewritten, which repairs a deleted completion file). A loaded
 agent is reloaded onto the new copy; an agent that is not loaded stays off.
 If the agent ran a copy at another path (a different `PREFIX`), the installer
 says that copy still exists; it does not delete it. A failed download changes
-nothing and exits non-zero.
+nothing and exits non-zero. `GIT_SYNC_REF=<tag>` sets up that release and
+prints `updated` too.
 
 To try a branch before it reaches `main`:
 
@@ -206,6 +226,7 @@ git-sync stop
 git-sync config [--global] [--unset] [<key> [<value>]]
 git-sync sync [<path> | --all]
 git-sync notifications [enable|disable]
+git-sync update [-y]
 git-sync help [<command>]
 git-sync --version
 ```
