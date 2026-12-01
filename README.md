@@ -274,9 +274,11 @@ and exit 2.
 - Only one sync runs at a time (lock in `~/.git-sync/lock`); a concurrent run
   logs that and exits 0.
 - Offline check: after taking the lock and before touching any repo, every run
-  checks for an IPv4 or IPv6 default network route (`route -n get -inet default`,
-  then `-inet6`, which read the local routing table and make no network or DNS
-  calls). Without one, the run
+  checks for an IPv4 or IPv6 default network route, reading only the local
+  routing table (no network or DNS calls): on macOS `route -n get -inet default`,
+  then `-inet6`; on Linux the kernel tables `/proc/net/route` (IPv4) and
+  `/proc/net/ipv6_route` (IPv6), ignoring routes on `lo` (no `ip` needed); on
+  any other platform the check counts as online. Without one, the run
   is an offline skip: no repo is fetched or changed, no existing status file is
   rewritten, and `offline, run skipped` is logged at INFO. (A `sync --all`
   watch scan still runs first: it may install new repos and record their
@@ -286,9 +288,9 @@ and exit 2.
   remotes are reachable (captive portals, networks without internet), so such
   runs still produce `fetch-failed` blockers. If your remotes are reachable
   without a default route (LAN or file remotes), set
-  `sync.disableOfflineCheck=true`: no run makes the check. If `route` itself
-  fails (missing, or a non-zero exit), the check logs a WARN and the run
-  proceeds as if online.
+  `sync.disableOfflineCheck=true`: no run makes the check. If the check itself
+  fails (macOS `route` missing or exiting non-zero, an unreadable Linux
+  routing table), it logs a WARN and the run proceeds as if online.
 - Runs that only maintain need no network: when every target repo's effective
   `sync.mode` is `maintain-only`, the offline check is not made and the run
   syncs normally, even offline. A run with any fetching repo, or with a missing

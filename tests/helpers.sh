@@ -83,6 +83,7 @@ EOF
   TO=$(( $$ % 3000 + 100 ))  # a fetch timeout of its own: sleeper told apart by length, see marked
   export STUB_DIR="$T" GIT_SYNC_LAUNCHCTL="$T/bin/launchctl" GIT_SYNC_NOTIFY_CMD="$T/bin/notify"
   export GIT_SYNC_ROUTE="$T/bin/route"
+  export GIT_SYNC_OS=Darwin
   # lowers the 30s minimum of sync.fetchTimeout so tests can use short timeouts
   export GIT_SYNC_FETCH_TIMEOUT_MIN=1
   cd "$T" || exit 1

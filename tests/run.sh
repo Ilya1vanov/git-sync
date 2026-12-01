@@ -639,6 +639,45 @@ test_offline_lock_held_reports_in_progress() {
   assert_eq $rc 0 && assert_eq "$out" "another run in progress" && assert_no_file "$T/route.calls" &&
   cmp -s "$GIT_SYNC_HOME/state" "$T/state.before"
 }
+# Linux offline check: fake /proc/net tables in $T/proc.
+linux_net() { # linux_net ROUTE_BODY [IPV6_BODY]
+  mkdir -p "$T/proc" || return 1
+  { printf 'Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU\tWindow\tIRTT\n'; printf "$1"; } > "$T/proc/route" &&
+  printf "${2-}" > "$T/proc/ipv6_route" &&
+  export GIT_SYNC_OS=Linux GIT_SYNC_PROC_NET="$T/proc"
+}
+LX_V4DEF='eth0\t00000000\t0102A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n'
+LX_V4LOCAL='eth0\t0002A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n'
+LX_V6DEF='00000000000000000000000000000000 00 00000000000000000000000000000000 00 fe800000000000000000000000000001 00000064 00000001 00000000 00000003 eth0\n'
+LX_V6LO='00000000000000000000000000000001 80 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000001 00000000 80200001 lo\n'
+LX_V6LODEF='00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200 lo\n'
+test_offline_linux_ipv4_default_syncs() {
+  make_repos && gs install "$WORK" >/dev/null && linux_net "$LX_V4DEF" "$LX_V6LO" && push_commit develop &&
+  touch "$T/offline" && gs sync --all >/dev/null && assert_eq "$(sget "$WORK" result)" ok && assert_no_file "$T/route.calls"
+}
+test_offline_linux_ipv6_only_syncs() {
+  make_repos && gs install "$WORK" >/dev/null && linux_net "$LX_V4LOCAL" "$LX_V6DEF" && push_commit develop &&
+  touch "$T/offline" && gs sync --all >/dev/null && assert_eq "$(sget "$WORK" result)" ok
+}
+test_offline_linux_no_default_skips() {
+  make_repos && gs install "$WORK" >/dev/null && linux_net "$LX_V4LOCAL" "$LX_V6LO$LX_V6LODEF" || return 1
+  out=$(gs sync --all 2>&1); rc=$?
+  assert_eq $rc 1 && assert_eq "$out" offline && assert_no_file "$(sf_of "$WORK")" &&
+  assert_no_file "$T/route.calls" && assert_contains "$(streak_get since)" "T" &&
+  assert_contains "$(cat "$GIT_SYNC_HOME/git-sync.log")" "INFO offline, run skipped"
+}
+test_offline_linux_unreadable_table_syncs() {
+  make_repos && gs install "$WORK" >/dev/null && linux_net "$LX_V4LOCAL" "" && export GIT_SYNC_PROC_NET="$T/no such dir" || return 1
+  out=$(gs sync --all 2>&1); rc=$?
+  assert_eq $rc 0 && assert_not_contains "$out" offline && assert_eq "$(sget "$WORK" result)" ok &&
+  assert_contains "$(cat "$GIT_SYNC_HOME/git-sync.log")" "WARN offline check failed"
+}
+test_offline_unknown_os_syncs() {
+  make_repos && gs install "$WORK" >/dev/null && touch "$T/offline" && export GIT_SYNC_OS=FreeBSD || return 1
+  out=$(gs sync --all 2>&1); rc=$?
+  assert_eq $rc 0 && assert_not_contains "$out" offline && assert_eq "$(sget "$WORK" result)" ok &&
+  assert_no_file "$T/route.calls"
+}
 test_offline_route_missing_not_offline() {
   make_repos && gs install "$WORK" >/dev/null && export GIT_SYNC_ROUTE="$T/no such/route" || return 1
   out=$(gs sync --all 2>&1); rc=$?

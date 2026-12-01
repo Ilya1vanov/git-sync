@@ -12,6 +12,7 @@
 - `git-sync update` shows the release's archive URL instead of a temporary file path while it sets up the new version.
 - The agent's stdout/stderr file is now `~/.git-sync/agent.log` instead of `launchd.log`; `start` removes a leftover `launchd.log`.
 - Setup prints the completion and "Next:" hints only the first time; updating or re-running the setup line over an existing copy no longer repeats them.
+- The offline check reads the kernel routing tables (`/proc/net/route`, `/proc/net/ipv6_route`) on Linux and counts as online on unknown platforms; the macOS check is unchanged.
 
 ## v0.1.0 (2026-12-01)
 

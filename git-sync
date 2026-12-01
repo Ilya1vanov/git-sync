@@ -17,6 +17,9 @@ GS_LABEL=com.git-sync.agent
 GS_PLIST="$GS_AGENTS_DIR/$GS_LABEL.plist"
 GS_LAUNCHCTL=${GIT_SYNC_LAUNCHCTL:-launchctl}
 GS_ROUTE=${GIT_SYNC_ROUTE:-/sbin/route}
+GS_PROC_NET=${GIT_SYNC_PROC_NET:-/proc/net}
+# Platform (Darwin, Linux, other): only the agent, the notifier and the offline check branch on it.
+GS_OS=${GIT_SYNC_OS:-$(uname -s 2>/dev/null)}
 # Caller's original GIT_SSH_COMMAND (set-ness and value), restored per repo by git_env_for.
 GS_ORIG_SSH_SET=${GIT_SSH_COMMAND+set}
 GS_ORIG_SSH_CMD=${GIT_SSH_COMMAND-}
@@ -301,10 +304,33 @@ log_rotate() {
 }
 
 # Offline check: rc 1 only if there is no IPv4 or IPv6 default route ("default" alone
-# is IPv4 only). Local routing table only (-n: no DNS). macOS route exits 0 even without
-# a route ("not in table" on stderr, nothing on stdout), so the route is read from
-# stdout. A failing route counts as a route, so it never skips runs.
+# is IPv4 only). Local routing table only, no network or DNS. Per platform; an unknown
+# platform, or a check that fails, counts as a route, so it never skips runs.
 has_default_route() {
+  case $GS_OS in
+    Darwin) has_default_route_darwin ;;
+    Linux) has_default_route_linux ;;
+    *) return 0 ;;
+  esac
+}
+# Linux: the kernel tables. IPv4 default: destination 00000000 (not on lo); IPv6
+# default: all-zero destination with prefix length 00 (not on lo).
+has_default_route_linux() {
+  local out
+  if ! out=$(awk '$2 == "00000000" && $1 != "lo" { print "y"; exit }' "$GS_PROC_NET/route" 2>/dev/null); then
+    log_msg WARN "offline check failed: cannot read $GS_PROC_NET/route"
+    return 0
+  fi
+  [ -z "$out" ] || return 0
+  if ! out=$(awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $10 != "lo" { print "y"; exit }' "$GS_PROC_NET/ipv6_route" 2>/dev/null); then
+    log_msg WARN "offline check failed: cannot read $GS_PROC_NET/ipv6_route"
+    return 0
+  fi
+  [ -n "$out" ]
+}
+# macOS route exits 0 even without a route ("not in table" on stderr, nothing on
+# stdout), so the route is read from stdout (-n: no DNS).
+has_default_route_darwin() {
   local family out rc
   for family in -inet -inet6; do
     out=$("$GS_ROUTE" -n get $family default 2>/dev/null); rc=$?
