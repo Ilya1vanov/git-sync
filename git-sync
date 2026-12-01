@@ -328,17 +328,18 @@ has_default_route() {
     *) return 0 ;;
   esac
 }
-# Linux: the kernel tables. IPv4 default: destination 00000000 (not on lo); IPv6
-# default: all-zero destination with prefix length 00 (not on lo).
+# Linux: the kernel tables. IPv4 default: destination and mask 00000000 (a split default
+# like 0.0.0.0/1 has another mask), RTF_UP set, not on lo; IPv6 default: all-zero
+# destination with prefix length 00, not on lo, not RTF_REJECT (0x0200).
 has_default_route_linux() {
-  local out
-  if ! out=$(awk '$2 == "00000000" && $1 != "lo" { print "y"; exit }' "$GS_PROC_NET/route" 2>/dev/null); then
+  local out hex='function hex(s,  i, v) { v = 0; s = tolower(s); for (i = 1; i <= length(s); i++) v = v * 16 + index("0123456789abcdef", substr(s, i, 1)) - 1; return v }'
+  if ! out=$(awk "$hex"' $2 == "00000000" && $8 == "00000000" && $1 != "lo" && hex($4) % 2 == 1 { print "y"; exit }' "$GS_PROC_NET/route" 2>/dev/null); then
     log_msg WARN "offline check failed: cannot read $GS_PROC_NET/route"
     return 0
   fi
   [ -z "$out" ] || return 0
   [ -e "$GS_PROC_NET/ipv6_route" ] || return 1 # IPv6 disabled: no IPv6 default
-  if ! out=$(awk '$1 == "00000000000000000000000000000000" && $2 == "00" && $10 != "lo" { print "y"; exit }' "$GS_PROC_NET/ipv6_route" 2>/dev/null); then
+  if ! out=$(awk "$hex"' $1 == "00000000000000000000000000000000" && $2 == "00" && $10 != "lo" && int(hex($9) / 512) % 2 == 0 { print "y"; exit }' "$GS_PROC_NET/ipv6_route" 2>/dev/null); then
     log_msg WARN "offline check failed: cannot read $GS_PROC_NET/ipv6_route"
     return 0
   fi

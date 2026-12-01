@@ -684,6 +684,27 @@ test_offline_linux_no_default_skips() {
   assert_no_file "$T/route.calls" && assert_contains "$(streak_get since)" "T" &&
   assert_contains "$(cat "$GIT_SYNC_HOME/git-sync.log")" "INFO offline, run skipped"
 }
+test_offline_linux_split_default_is_not_default() {
+  # a split-default VPN (0.0.0.0/1 and 128.0.0.0/1) has destination 00000000 but mask 80000000
+  make_repos && gs install "$WORK" >/dev/null &&
+  linux_net 'tun0\t00000000\t0102A8C0\t0003\t0\t0\t0\t80000000\t0\t0\t0\n' "$LX_V6LO" || return 1
+  out=$(gs sync --all 2>&1); rc=$?
+  assert_eq $rc 1 && assert_eq "$out" offline
+}
+test_offline_linux_down_default_is_not_default() {
+  # RTF_UP (0x1) clear: the route exists but is not usable
+  make_repos && gs install "$WORK" >/dev/null &&
+  linux_net 'eth0\t00000000\t0102A8C0\t0002\t0\t0\t100\t00000000\t0\t0\t0\n' "$LX_V6LO" || return 1
+  out=$(gs sync --all 2>&1); rc=$?
+  assert_eq $rc 1 && assert_eq "$out" offline
+}
+test_offline_linux_ipv6_reject_default_is_not_default() {
+  # RTF_REJECT (0x0200) on a non-lo interface
+  make_repos && gs install "$WORK" >/dev/null &&
+  linux_net "$LX_V4LOCAL" '00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200201 eth0\n' || return 1
+  out=$(gs sync --all 2>&1); rc=$?
+  assert_eq $rc 1 && assert_eq "$out" offline
+}
 test_offline_linux_no_ipv6_table_skips() {
   # IPv6 disabled: no ipv6_route file; with no IPv4 default either, that is offline, silently.
   make_repos && gs install "$WORK" >/dev/null && linux_net "$LX_V4LOCAL" "" && rm "$T/proc/ipv6_route" || return 1
