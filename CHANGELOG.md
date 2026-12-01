@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.2.0 (2026-12-01)
+
 - `git-sync status` reports hazards: conditions found now, without fetching, that would stop a selected branch from being fast-forwarded once upstream moves (`missing`, `no-upstream`, `ahead`, `checked-out`, `dirty`, `in-progress`, `repo:no-branch`). They are computed live and read-only, never stored or notified. `status -a` shows a `hazards:` line per repo and sorts repos with hazards (other than `checked-out` and `ahead`) after blocked, error and missing ones; `status -av` shows their details.
 - `git-sync update` shows the release's archive URL instead of a temporary file path while it sets up the new version.
 - Setup prints the completion and "Next:" hints only the first time; updating or re-running the setup line over an existing copy no longer repeats them.
