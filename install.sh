@@ -6,7 +6,9 @@
 # (`sh install.sh` in a clone): sets up those files.
 # One-liner mode, otherwise (`curl ... | sh`, `sh < install.sh`): downloads the
 # GitHub archive of ${GIT_SYNC_REF:-main} (a branch or a release tag);
-# GIT_SYNC_ARCHIVE_URL replaces the archive URL (for tests).
+# GIT_SYNC_ARCHIVE_URL replaces the archive URL (for tests), and
+# GIT_SYNC_ARCHIVE_LABEL the URL shown in the "Downloading" line (`update` sets it
+# to the release's archive URL, as it hands over a local copy).
 #
 # Everything is downloaded and staged before any file is replaced. A loaded
 # agent is restarted onto the new copy; an unloaded one is not started.
@@ -81,6 +83,7 @@ main() {
       echo "$(dirname "$bin") is not in your PATH. Add this line to ~/.zprofile, then open a new terminal:"
       echo "  export PATH=\"$(dirname "$bin"):\$PATH\"" ;;
   esac
+  [ -z "$old" ] || return 0
   echo "Optional completion: add this line to ~/.bashrc, or to ~/.zshrc after compinit:"
   echo "  [ -f \"$hints\" ] && . \"$hints\""
   echo "Next: run 'git-sync install' inside a repo, then 'git-sync start'."
@@ -112,7 +115,7 @@ cleanup() {
 # anything is changed.
 download() {
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/git-sync-setup.XXXXXX") || die "cannot create a temp dir"
-  echo "Downloading $1"
+  echo "Downloading ${GIT_SYNC_ARCHIVE_LABEL:-$1}"
   curl -fsSL "$1" -o "$TMP/archive.tar.gz" || die "download failed: $1 (nothing changed)"
   mkdir "$TMP/src" && tar -xzf "$TMP/archive.tar.gz" -C "$TMP/src" --strip-components 1 ||
     die "cannot extract $1 (nothing changed)"

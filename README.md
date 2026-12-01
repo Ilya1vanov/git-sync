@@ -48,7 +48,8 @@ as fetches, bounded by `sync.fetchTimeout`) and picks the highest `vX.Y.Z`:
   and without `-y` it prints what is available and
   `Run 'git-sync update --yes' to update.`, changes nothing and exits 0.
 - Updating replaces the copy that ran (same folder) with that release's
-  setup, and reloads a loaded agent onto it.
+  setup (it prints `Downloading <the release's archive URL>`), and reloads a
+  loaded agent onto it.
 - Run from a clone (`install.sh` and `git-sync-completion.sh` beside
   `git-sync`, in a git working tree) it refuses: use `git pull` and
   `sh install.sh` there. A failed lookup prints
@@ -85,7 +86,8 @@ If the agent ran a copy at another path (a different `PREFIX`), the installer
 says that copy still exists; it does not delete it. A failed download changes
 nothing and exits non-zero. `GIT_SYNC_REF=vX.Y.Z` sets up that
 release and prints `git-sync updated <old> → <new>` when it is newer than what
-was set up before.
+was set up before. The completion and `Next:` hints are printed only on a
+first setup, not when an existing copy is updated or reinstalled.
 
 To try a branch before it reaches `main`:
 

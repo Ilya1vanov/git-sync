@@ -2542,7 +2542,8 @@ cmd_update() {
   update_download "$latest" "$(release_url "v$latest" archive.tar.gz)" "$tmp/archive.tar.gz" "$secs"
   # install.sh reads from stdin, so it runs as the one-liner: it replaces the
   # copy that ran and reloads a loaded agent onto it.
-  GIT_SYNC_REF="v$latest" GIT_SYNC_ARCHIVE_URL="file://$tmp/archive.tar.gz" PREFIX=$dir sh < "$tmp/install.sh"
+  GIT_SYNC_REF="v$latest" GIT_SYNC_ARCHIVE_URL="file://$tmp/archive.tar.gz" \
+    GIT_SYNC_ARCHIVE_LABEL=$(release_url "v$latest" archive.tar.gz) PREFIX=$dir sh < "$tmp/install.sh"
 }
 
 # ---- dispatch ----

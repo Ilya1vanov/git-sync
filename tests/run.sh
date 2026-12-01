@@ -2623,6 +2623,19 @@ test_update_yes_installs_latest_over_the_running_copy() {
   assert_eq "$(ls "$T/b in")" "git-sync" &&
   assert_eq "$(upd update --yes </dev/null)" "git-sync 0.3.0 is up to date."
 }
+test_update_output_has_no_first_setup_text_or_temp_path() {
+  make_updates 0.1.0 0.2.0 && out=$(upd update -y </dev/null) &&
+  assert_contains "$out" "git-sync updated 0.1.0 → 0.2.0" &&
+  assert_contains "$out" "Downloading file://" && assert_contains "$out" "/dl/v0.2.0/archive.tar.gz" &&
+  assert_not_contains "$out" "git-sync-update" &&
+  assert_not_contains "$out" "Optional completion" &&
+  assert_not_contains "$out" "Next:"
+}
+test_install_sh_first_setup_only_shows_completion_and_next_hints() {
+  make_archive && first=$(oneliner) && again=$(oneliner) &&
+  assert_contains "$first" "Optional completion" && assert_contains "$first" "Next: run 'git-sync install'" &&
+  assert_not_contains "$again" "Optional completion" && assert_not_contains "$again" "Next:"
+}
 test_update_reloads_a_loaded_agent() {
   make_updates 0.1.0 0.2.0 && upd start >/dev/null &&
   upd update -y </dev/null >/dev/null &&
