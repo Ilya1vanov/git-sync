@@ -3265,13 +3265,17 @@ kill_tree() {
   done
   kill "-$sig" $all 2>/dev/null
 }
-# capped_one TEST: run_one with a watchdog (GS_TEST_CAP seconds), so a hung test is killed
+# capped_one TEST: run_one in a child with a watchdog (GS_TEST_CAP seconds), so a hung test is killed
 # and reported as FAIL instead of blocking the run.
 capped_one() {
   local o pid wd rc
   o=$(mktemp "${TMPDIR:-/tmp}/gs-one.XXXXXX") || return 1
+  # set -m only so the test starts with SIGINT enabled (a plain background job ignores it);
+  # the kill does not rely on it.
+  set -m
   GS_TEST_INNER=1 sh "$0" --one "$1" >"$o" 2>&1 &
   pid=$!
+  set +m
   ( sleep "$GS_TEST_CAP"; : > "$o.timeout"; kill_tree TERM "$pid"; sleep 2; kill_tree KILL "$pid" ) >/dev/null 2>&1 &
   wd=$!
   wait "$pid" 2>/dev/null; rc=$?
