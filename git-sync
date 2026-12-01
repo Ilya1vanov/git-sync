@@ -280,9 +280,18 @@ repo_excluded() {
 }
 
 # ---- log/lock/status ----
+# sha1_16 STRING: first 16 hex of its SHA-1 (sha1sum, else shasum -a 1: same digest).
+sha1_16() {
+  if command -v sha1sum >/dev/null 2>&1; then
+    printf %s "$1" | sha1sum | cut -c1-16
+  else
+    printf %s "$1" | shasum -a 1 | cut -c1-16
+  fi
+}
+
 status_file() {
   local id
-  id=$(printf %s "$1" | shasum -a 1 | cut -c1-16)
+  id=$(sha1_16 "$1")
   printf '%s/%s\n' "$GS_STATUS_DIR" "$id"
 }
 
@@ -454,26 +463,17 @@ wait_gone() {
   done
 }
 
-# group_term PGID: TERM a process group, then CONT it in case it is stopped.
-group_term() {
-  kill -TERM -"$1" 2>/dev/null
-  kill -CONT -"$1" 2>/dev/null
-}
-
-# group_reap PGID GRACE: group_term, then KILL the group if it is still alive
-# after GRACE seconds.
-group_reap() {
-  group_term "$1"
-  wait_gone "$2" -"$1" || kill -KILL -"$1" 2>/dev/null
-}
-
-# tree_reap PID...: stop each PID and all its descendants, TERM them (so git
-# removes its lock files), and KILL whatever is still alive after
-# GS_ABORT_GRACE. Each level is stopped before its children are listed, so
+# tree_reap GRACE PID...: stop each PID and all its descendants, TERM them (so
+# git removes its lock files), and KILL whatever is still alive after GRACE
+# seconds. Each level is stopped before its children are listed, so
 # none forks unseen; a descendant leading its own process group (a fetch, a
-# sleeper) is signalled by group.
+# sleeper) is signalled by group. With GS_REAP_LOG set, the PIDs found are
+# written to that file first: a TERMed parent may exit and orphan descendants
+# that ignore TERM, which a later tree_reap of the same parent cannot find.
 tree_reap() {
-  local all= level="$*" next p targets=
+  local grace=$1 all= level next p targets=
+  shift
+  level="$*"
   while [ -n "$level" ]; do
     kill -STOP $level 2>/dev/null
     all="$all $level"
@@ -481,6 +481,7 @@ tree_reap() {
     for p in $level; do next="$next $(pgrep -P "$p")"; done
     level=$(echo $next)
   done
+  [ -z "${GS_REAP_LOG:-}" ] || echo $all > "$GS_REAP_LOG"
   for p in $all; do
     if [ "$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')" = "$p" ]; then
       targets="$targets -$p"
@@ -490,7 +491,7 @@ tree_reap() {
   done
   kill -TERM $targets 2>/dev/null
   kill -CONT $targets 2>/dev/null
-  wait_gone "$GS_ABORT_GRACE" $targets || kill -KILL $targets 2>/dev/null
+  wait_gone "$grace" $targets || kill -KILL $targets 2>/dev/null
 }
 
 # PID of the xargs running parallel `sync --all` workers; empty otherwise.
@@ -513,7 +514,7 @@ run_interrupted() {
     kill -TERM "$GS_XARGS_PID" 2>/dev/null
     kill -CONT "$GS_XARGS_PID" 2>/dev/null
     if [ -n "$workers" ] && ! wait_gone $((GS_ABORT_GRACE + 2)) $workers; then
-      tree_reap $workers
+      tree_reap "$GS_ABORT_GRACE" $workers
     fi
     rm -rf "$GS_HOME"/fetch.*
   fi
@@ -559,7 +560,7 @@ remote_host() {
 }
 
 host_marker() {
-  printf '%s/host.%s\n' "$GS_HOME" "$(printf %s "$1" | shasum -a 1 | cut -c1-16)"
+  printf '%s/host.%s\n' "$GS_HOME" "$(sha1_16 "$1")"
 }
 
 host_unreachable() { [ -d "$(host_marker "$1")" ]; }
@@ -660,44 +661,57 @@ git_env_for() {
   fi
 }
 
-# Active fetch (process group id) and its sleeper (pgid); empty when none runs.
-GS_FETCH_PGID=
-GS_SLEEPER_PGID=
+# Active fetch (pid) and its sleeper (pid); empty when none runs.
+GS_FETCH_PID=
+GS_SLEEPER_PID=
+GS_FETCH_DIR=
 # Seconds a fetch gets to exit after TERM before KILL: on timeout, on interrupt.
 GS_FETCH_GRACE=5
 GS_ABORT_GRACE=2
 
+# sleeper_stop: stop the sleeper subshell and its `sleep` (the subshell first,
+# or it would go on and fire).
+sleeper_stop() {
+  local c
+  c=$(pgrep -P "$GS_SLEEPER_PID")
+  kill -TERM "$GS_SLEEPER_PID" $c 2>/dev/null
+}
+
 # fetch_bounded REPO REMOTE SECS TMPDIR: one `git fetch`, cut off after SECS.
-# The fetch and the sleeper each run in their own process group (job control
-# is on only while starting them), so signals reach every descendant (ssh,
-# credential helpers, proxies). On timeout the sleeper touches TMPDIR/timeout
-# and reaps the fetch's group (group_reap, GS_FETCH_GRACE); it does nothing if
-# this process is gone by then, as the pgid may have been reused. With a
-# controlling terminal (manual runs), a prompt on it (ssh without BatchMode,
-# a credential helper) stops the background group: the sleeper then checks
-# once a second (one `ps`) and, on a stopped member, touches TMPDIR/stopped
-# and reaps the group the same way. Returns git's exit status; stderr goes to
+# The sleeper touches TMPDIR/timeout and reaps the fetch with all its
+# descendants (ssh, credential helpers, proxies; tree_reap, GS_FETCH_GRACE); it
+# does nothing if this process is gone by then, as the pid may have been
+# reused. Process groups are not relied on: a shell without a controlling
+# terminal (dash; a launchd agent) cannot start jobs in their own groups.
+# With a controlling terminal (manual runs) job control is on and the fetch
+# leads its own group, so a prompt on the terminal (ssh without BatchMode, a
+# credential helper) stops it: the sleeper then checks once a second (one
+# `ps`) for a stopped member of that group and, on one, touches TMPDIR/stopped
+# and reaps the fetch the same way. Returns git's exit status; stderr goes to
 # TMPDIR/err. `wait` stderr is discarded to hide job-control notices. With a
 # 5th argument URL it bounds `git ls-remote --tags --refs URL 'v*'` instead
 # (stdout to TMPDIR/out; REPO and REMOTE are unused).
 fetch_bounded() {
-  local repo=$1 r=$2 secs=$3 d=$4 url=${5:-} rc
-  rm -f "$d/timeout" "$d/stopped"
+  local repo=$1 r=$2 secs=$3 d=$4 url=${5:-} rc tty=
+  rm -f "$d/timeout" "$d/stopped" "$d/reaped"
+  # a subshell: a failed redirection of a special builtin exits dash itself
+  ( : </dev/tty ) 2>/dev/null && tty=1
   sig_defer
-  set -m
+  [ -z "$tty" ] || set -m 2>/dev/null
   if [ -n "$url" ]; then
     LC_ALL=C git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 ls-remote --tags --refs "$url" 'v*' >"$d/out" 2>"$d/err" &
   else
     LC_ALL=C git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=60 -C "$repo" fetch --prune --quiet "$r" >/dev/null 2>"$d/err" &
   fi
-  GS_FETCH_PGID=$!
+  GS_FETCH_PID=$!
+  GS_FETCH_DIR=$d
   (
     cut=timeout
-    if { : </dev/tty; } 2>/dev/null; then
+    if [ -n "$tty" ]; then
       while [ "$secs" -gt 0 ]; do
         sleep 1
         secs=$((secs - 1))
-        if ps -o stat= -g "$GS_FETCH_PGID" 2>/dev/null | grep -q '^T'; then
+        if ps -A -o pgid= -o stat= 2>/dev/null | awk -v g="$GS_FETCH_PID" '$1 == g && $2 ~ /^T/ {f = 1} END {exit !f}'; then
           cut=stopped; break
         fi
       done
@@ -706,28 +720,30 @@ fetch_bounded() {
     fi
     kill -0 "$$" 2>/dev/null || exit 0
     : > "$d/$cut"
-    group_reap "$GS_FETCH_PGID" "$GS_FETCH_GRACE"
+    GS_REAP_LOG=$d/reaped
+    tree_reap "$GS_FETCH_GRACE" "$GS_FETCH_PID"
     exit 0
   ) </dev/null >/dev/null 2>&1 &
-  GS_SLEEPER_PGID=$!
-  set +m
+  GS_SLEEPER_PID=$!
+  [ -z "$tty" ] || set +m 2>/dev/null
   sig_resume
-  wait "$GS_FETCH_PGID" 2>/dev/null
+  wait "$GS_FETCH_PID" 2>/dev/null
   rc=$?
   # Sleeper fired: let it finish the grace/KILL sequence. Otherwise stop it.
-  [ -e "$d/timeout" ] || [ -e "$d/stopped" ] || kill -TERM -"$GS_SLEEPER_PGID" 2>/dev/null
-  wait "$GS_SLEEPER_PGID" 2>/dev/null
-  GS_FETCH_PGID=
-  GS_SLEEPER_PGID=
+  [ -e "$d/timeout" ] || [ -e "$d/stopped" ] || sleeper_stop
+  wait "$GS_SLEEPER_PID" 2>/dev/null
+  GS_FETCH_PID=
+  GS_SLEEPER_PID=
   return "$rc"
 }
 
-# fetch_abort: on interrupt, stop the active fetch's sleeper, reap the fetch's
-# group (group_reap, GS_ABORT_GRACE; also when the timeout already fired), and
-# remove this process's fetch temp dir.
+# fetch_abort: on interrupt, stop the active fetch's sleeper, reap the fetch
+# (tree_reap, GS_ABORT_GRACE; also when the timeout already fired), and remove
+# this process's fetch temp dir.
 fetch_abort() {
-  [ -z "$GS_SLEEPER_PGID" ] || kill -TERM -"$GS_SLEEPER_PGID" 2>/dev/null
-  [ -z "$GS_FETCH_PGID" ] || group_reap "$GS_FETCH_PGID" "$GS_ABORT_GRACE"
+  [ -z "$GS_SLEEPER_PID" ] || sleeper_stop
+  [ -z "$GS_FETCH_PID" ] ||
+    tree_reap "$GS_ABORT_GRACE" "$GS_FETCH_PID" $(cat "$GS_FETCH_DIR/reaped" 2>/dev/null)
   rm -rf "$GS_HOME/fetch.$$"
 }
 
@@ -1067,13 +1083,15 @@ EOF
 
 sync_maintenance() {
   local err
-  if ! err=$(git -C "$1" \
+  # The braces keep dash's "Terminated: 15" notice (printed by the shell when
+  # an interrupt kills the command) out of the run's output.
+  if ! { err=$(git -C "$1" \
       -c maintenance.gc.enabled=false \
       -c maintenance.commit-graph.enabled=true \
       -c maintenance.loose-objects.enabled=true \
       -c maintenance.incremental-repack.enabled=true \
       -c maintenance.pack-refs.enabled=true \
-      maintenance run --auto --quiet 2>&1 >/dev/null); then
+      maintenance run --auto --quiet 2>&1 >/dev/null); } 2>/dev/null; then
     add_blocker maintenance:failed "$(first_line "$err")"
   fi
   return 0

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - On Linux, `git-sync start` sets up the agent as a systemd user timer (`git-sync.timer` and `git-sync.service` in `${XDG_CONFIG_HOME:-~/.config}/systemd/user`) running every `sync.period`; `stop` removes it and `status` shows whether it is loaded. Without a systemd user session `start` fails with `systemd user session not available`; git-sync never enables lingering.
+- Syncing works when `/bin/sh` is dash: fetch timeouts, interrupts and the terminal-stall check no longer depend on process groups (a fetch is reaped together with its descendants), and status/host file names use `sha1sum` when present, else `shasum -a 1` (same names).
 
 ## v0.2.1 (2026-12-02)
 

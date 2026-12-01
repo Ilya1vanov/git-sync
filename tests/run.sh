@@ -2895,13 +2895,14 @@ test_update_interrupt_reaps_lookup_and_cleans_up() {
   gs config --global sync.fetchTimeout $TO || return 1
   for sig in TERM INT; do
     rm -f "$T"/hang.*
+    # TERM goes to the update process alone (the oldest match, not its sleeper subshell)
     set -m
     ( unset GIT_SSH_COMMAND GIT_SSH; PATH="$T/bin:$PATH"; TMPDIR="$T/tmp"
       GIT_SYNC_RELEASES_URL=ssh://example.invalid/x.git "$T/b in/git-sync" update >"$T/int.out" 2>&1 ) &
     pid=$!
     set +m
     poll 100 'fetches 1' || { echo "    never ready ($sig)"; kill -KILL -"$pid"; return 1; }
-    if [ "$sig" = INT ]; then kill -INT -"$pid"; else kill -TERM $(pgrep -f "$T/b in/git-sync update"); fi
+    if [ "$sig" = INT ]; then kill -INT -"$pid"; else kill -TERM $(pgrep -f "$T/b in/git-sync update" | head -n 1); fi
     poll 80 '! kill -0 "$pid" 2>/dev/null' || { echo "    still alive after $sig"; kill -KILL -"$pid"; return 1; }
     wait "$pid" 2>/dev/null
     poll 30 '[ -z "$(marked $TO)" ]' || { echo "    leaked: $(marked $TO | tr '\n' ' ')"; kill -KILL $(marked $TO); return 1; }
@@ -2914,7 +2915,9 @@ test_update_ignores_an_unrelated_install_sh_beside_an_installed_copy() {
 }
 test_update_refuses_in_a_clone() {
   make_updates 0.1.0 0.2.0 &&
-  GIT_SYNC_RELEASES_URL="$T/releases.git" GIT_SYNC_DOWNLOAD_URL="file://$T/dl" "$GS" update -y </dev/null >/dev/null 2>"$T/err"; rc=$?
+  # a copy of $GS (whatever its shebang) beside the files that mark a clone
+  mkdir "$T/clone" && cp "$GS" "$COMP" "$INSTALL_SH" "$T/clone/" && mkdir "$T/clone/.git" &&
+  GIT_SYNC_RELEASES_URL="$T/releases.git" GIT_SYNC_DOWNLOAD_URL="file://$T/dl" "$T/clone/git-sync" update -y </dev/null >/dev/null 2>"$T/err"; rc=$?
   assert_eq "$rc" 1 &&
   assert_contains "$(cat "$T/err")" "git pull" && assert_contains "$(cat "$T/err")" "sh install.sh"
 }
