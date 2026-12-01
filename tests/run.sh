@@ -43,7 +43,7 @@ test_help_unknown_command_is_usage_error() {
   assert_eq "$rc" 2 && gs help install status >/dev/null 2>&1; assert_eq $? 2
 }
 test_start_help_follows_glossary() {
-  out=$(gs start --help) && assert_contains "$out" "Load the launchd agent" &&
+  out=$(gs start --help) && assert_contains "$out" "Load the agent" &&
   assert_not_contains "$out" "Install" && assert_not_contains "$(grep -v 'maintenance start/register' "$ROOT/README.md")" "register"
 }
 test_help_and_usage_errors_create_no_home() {
@@ -2602,7 +2602,7 @@ test_bash_complete_words() {
   out=$(bash_complete git-sync st) &&
   assert_eq "$(echo "$out" | wc -l | tr -d ' ')" 3 &&
   assert_contains "$out" "status  -- Show the sync status of one repo or of all repos" &&
-  assert_contains "$out" "start   -- Load the launchd agent" &&
+  assert_contains "$out" "start   -- Load the agent" &&
   assert_eq "$(bash_complete git-sync sy)" "sync" &&
   assert_eq "$(bash_complete git-sync config sync.mode fa)" "fast-forward" &&
   assert_eq "$(bash_complete git-sync status --all -v --l)" "--list-order" &&
