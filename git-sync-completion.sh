@@ -144,17 +144,17 @@ __git_sync_longs() {
 __git_sync_hints() {
   local cmd a key= npos=0 has_unset=0 st_all st_path flags
   if [ $# -eq 0 ]; then
-    __git_sync_hint install "Add a repo (default: current) to the sync list"
-    __git_sync_hint uninstall "Remove a repo from the sync list"
-    __git_sync_hint list "List synced repos"
-    __git_sync_hint status "Show sync status of this repo, or all with --all"
+    __git_sync_hint install "Add a repo, or every repo in a folder, to the sync list"
+    __git_sync_hint uninstall "Remove a repo, or every repo in a folder, from the sync list, or stop watching a folder"
+    __git_sync_hint list "List synced repos, watched roots and exclusions"
+    __git_sync_hint status "Show the sync status of one repo or of all repos"
     __git_sync_hint start "Load the launchd agent"
-    __git_sync_hint stop "Unload and remove the launchd agent"
+    __git_sync_hint stop "Unload the launchd agent"
     __git_sync_hint config "Show or change configuration"
-    __git_sync_hint sync "Sync the current (or given) repo, or all listed repos"
+    __git_sync_hint sync "Sync one repo or all listed repos"
     __git_sync_hint notifications "Show or toggle notifications"
     __git_sync_hint --version "Show the installed commit and its date"
-    __git_sync_hint help "Show help"
+    __git_sync_hint help "Show this help, or the help of a command"
     return 0
   fi
   cmd=$1; shift

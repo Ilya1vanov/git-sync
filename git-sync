@@ -1224,7 +1224,7 @@ Usage: git-sync <command> [args]
 
 Commands:
   install        Add a repo, or every repo in a folder, to the sync list
-  uninstall      Remove a repo from the sync list, or stop watching a folder
+  uninstall      Remove a repo, or every repo in a folder, from the sync list, or stop watching a folder
   list           List synced repos, watched roots and exclusions
   status         Show the sync status of one repo or of all repos
   start          Load the launchd agent
@@ -1384,7 +1384,7 @@ dir_flags() {
   done
   [ $# -le 1 ] || usage_die "$cmd" "too many arguments"
   if [ "$DF_ROOT" = 1 ] || [ "$DF_WATCH" = 1 ]; then
-    [ $# -eq 1 ] || usage_die "$cmd" "--root and --watch need <dir>"
+    [ $# -eq 1 ] || usage_die "$cmd" "<dir> is required with --root/--watch"
   fi
   GS_ARGS=
   [ $# -eq 0 ] || GS_ARGS=$(sh_quote "$1")
@@ -1837,7 +1837,7 @@ EOF
 }
 
 cmd_config() {
-  local global=0 unset=0 key= val= nargs=0 repo= name target k v src
+  local global=0 unset=0 key= val= nargs=0 repo= name target k v src msg
   args_expand config "$@"
   eval "set -- $GS_ARGS"
   while [ $# -gt 0 ]; do
@@ -1889,7 +1889,7 @@ cmd_config() {
   fi
 
   if [ "$unset" -eq 0 ]; then
-    validate_value "$key" "$val" || exit 2
+    msg=$(validate_value "$key" "$val" 2>&1 >/dev/null) || usage_die config "${msg#git-sync: }"
   fi
 
   if [ "$global" -eq 1 ]; then

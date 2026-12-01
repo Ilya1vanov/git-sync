@@ -258,6 +258,19 @@ test_config_double_dash_value() {
   assert_not_contains "$(cat "$T/err")" "unknown option" &&
   assert_not_contains "$(cat "$T/err")" "too many"
 }
+test_config_invalid_value_usage_format() {
+  gs config -g sync.branches -- -x >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 2 &&
+  assert_eq "$(cat "$T/err")" "git-sync config: invalid branch name: -x
+Run 'git-sync config --help' for usage."
+}
+test_hints_command_descriptions_match_help() {
+  local c d
+  for c in install uninstall list status start stop config sync notifications help; do
+    d=$(gs help | sed -n "s/^  $c  *//p")
+    assert_contains "$(hints)" "$(printf '%s\t%s' "$c" "$d")" || return 1
+  done
+}
 test_hints_short_flags_as_long() {
   assert_not_contains "$(hints status -av)" "--all" &&
   assert_not_contains "$(hints status -av)" "--verbose" &&
@@ -484,7 +497,8 @@ test_config_fetch_timeout_min_test_hook() {
 test_config_fetch_timeout_min_test_hook_ignored_unless_positive_integer() {
   for m in abc 0 -5 1.5 ""; do
     { GIT_SYNC_FETCH_TIMEOUT_MIN=$m gs config --global sync.fetchTimeout 29 2>"$T/err"; [ $? -ne 0 ]; } &&
-    assert_eq "$(cat "$T/err")" "git-sync: sync.fetchTimeout must be from 30s to 3600s" &&
+    assert_eq "$(cat "$T/err")" "git-sync config: sync.fetchTimeout must be from 30s to 3600s
+Run 'git-sync config --help' for usage." &&
     GIT_SYNC_FETCH_TIMEOUT_MIN=$m gs config --global sync.fetchTimeout 30 2>"$T/err" &&
     assert_eq "$(cat "$T/err")" "" || { echo "    (hook [$m])"; return 1; }
   done
@@ -2002,7 +2016,7 @@ test_install_flag_forms() {
 }
 test_install_flags_need_dir() {
   { gs install -w 2>"$T/err"; assert_eq $? 2; } &&
-  assert_contains "$(cat "$T/err")" "git-sync install: " &&
+  assert_contains "$(cat "$T/err")" "git-sync install: <dir> is required with --root/--watch" &&
   { gs install -rw 2>/dev/null; assert_eq $? 2; } &&
   { gs install --watch 2>/dev/null; assert_eq $? 2; } &&
   assert_eq "$(roots)" ""
@@ -2306,7 +2320,7 @@ test_stale_runfile_removed() {
 test_hints_commands() {
   out=$(hints) &&
   assert_eq "$(echo "$out" | cut -f1 | tr '\n' ' ')" "install uninstall list status start stop config sync notifications --version help " &&
-  assert_contains "$out" "$(printf 'sync\tSync the current (or given) repo, or all listed repos')" &&
+  assert_contains "$out" "$(printf 'sync\tSync one repo or all listed repos')" &&
   assert_not_contains "$out" "__sync-one"
 }
 test_hints_install() {
@@ -2407,7 +2421,7 @@ test_bash_completion_registers() {
 test_bash_complete_words() {
   out=$(bash_complete git-sync st) &&
   assert_eq "$(echo "$out" | wc -l | tr -d ' ')" 3 &&
-  assert_contains "$out" "status  -- Show sync status of this repo, or all with --all" &&
+  assert_contains "$out" "status  -- Show the sync status of one repo or of all repos" &&
   assert_contains "$out" "start   -- Load the launchd agent" &&
   assert_eq "$(bash_complete git-sync sy)" "sync" &&
   assert_eq "$(bash_complete git-sync config sync.mode fa)" "fast-forward" &&
@@ -2445,7 +2459,7 @@ test_zsh_completion_registers() {
 test_zsh_complete_frontend() {
   command -v zsh >/dev/null || { echo "    (skipped: no zsh)" >&2; return 0; }
   make_repos "a:b c" && gs install "$WORK" >/dev/null &&
-  assert_contains "$(zsh_complete git-sync st)" "describe status:Show sync status of this repo, or all with --all" &&
+  assert_contains "$(zsh_complete git-sync st)" "describe status:Show the sync status of one repo or of all repos" &&
   assert_eq "$(zsh_complete git-sync uninstall "")" "$(printf '%s\n%s\n%s' "describe --root:Uninstall every listed repo directly inside <dir>" "describe --watch:Stop watching <dir>, keeping its repos" "describe $T/a\\:b c:listed repo")" &&
   out=$(zsh_complete git-sync install "") &&
   assert_contains "$out" "describe --root:Install every repo directly inside <dir> now" &&
