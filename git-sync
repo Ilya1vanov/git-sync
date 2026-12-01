@@ -1325,7 +1325,10 @@ agent_installed() {
 agent_reload_if_installed() {
   local err
   agent_installed || return 0
-  err=$(cmd_start 2>&1 >/dev/null) || warn "saved; agent not reloaded: ${err#git-sync: }"
+  err=$(cmd_start 2>&1 >/dev/null) || {
+    err=$(printf '%s\n' "$err" | tail -n 1) # the die message
+    warn "saved; agent not reloaded: ${err#git-sync: }"
+  }
   return 0
 }
 
@@ -2247,6 +2250,8 @@ cmd_stop() {
       $GS_LAUNCHCTL bootout "gui/$(id -u)/$GS_LABEL" >/dev/null 2>&1
       rm -f "$GS_PLIST" ;;
     Linux)
+      # without a user manager the timer cannot be stopped: keep the units rather than orphan it
+      $GS_SYSTEMCTL --user show-environment >/dev/null 2>&1 || die "systemd user session not available"
       $GS_SYSTEMCTL --user disable --now git-sync.timer >/dev/null 2>&1
       rm -f "$GS_TIMER" "$GS_SERVICE"
       $GS_SYSTEMCTL --user daemon-reload >/dev/null 2>&1 ;;

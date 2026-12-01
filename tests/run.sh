@@ -1658,6 +1658,23 @@ test_linux_start_without_user_manager_dies() {
   assert_no_file "$GIT_SYNC_AGENTS_DIR/git-sync.timer" &&
   gs sync "$WORK" >/dev/null
 }
+test_linux_stop_without_user_manager_dies_and_keeps_units() {
+  export GIT_SYNC_OS=Linux
+  gs start >/dev/null && touch "$T/nosystemd" &&
+  if err=$(gs stop 2>&1); then fail "stop succeeded without a user manager"; return 1; fi
+  assert_contains "$err" "systemd user session not available" &&
+  assert_not_contains "$err" Stopped &&
+  assert_file "$GIT_SYNC_AGENTS_DIR/git-sync.timer" &&
+  assert_file "$GIT_SYNC_AGENTS_DIR/git-sync.service"
+}
+test_linux_reload_failure_warns_with_last_stderr_line_only() {
+  export GIT_SYNC_OS=Linux
+  gs start >/dev/null || return 1
+  printf '#!/bin/sh\ncase "$*" in *restart*) echo "noise line" >&2; echo "last line" >&2; exit 1;; esac\nexit 0\n' > "$T/noisy-systemctl" &&
+  chmod +x "$T/noisy-systemctl" && export GIT_SYNC_SYSTEMCTL="$T/noisy-systemctl" &&
+  err=$(gs config --global sync.period 2h 2>&1 >/dev/null)
+  assert_contains "$err" "saved; agent not reloaded" && assert_not_contains "$err" "noise line"
+}
 test_unknown_os_start_and_stop_die() {
   export GIT_SYNC_OS=FreeBSD
   if err=$(gs start 2>&1); then fail "start succeeded"; return 1; fi
