@@ -315,6 +315,13 @@ notes (`main: skipped (checked out)`, `develop: ahead 1 (not pushed)`,
 `origin: skipped (host github.com unreachable)`), not blockers. Blockers clear
 on their own the next time the condition is gone.
 
+Fetches run non-interactively (`GIT_TERMINAL_PROMPT=0`, ssh `BatchMode=yes`),
+so credential prompts fail the fetch instead of hanging. Stalled transfers
+also fail instead of hanging: ssh gets `ConnectTimeout=30` and
+`ServerAliveInterval=15`/`ServerAliveCountMax=3`, and http fetches abort below
+1000 B/s for 60s. A repo's own `core.sshCommand` or a caller-set
+`GIT_SSH_COMMAND` is respected (and then these ssh options are not added).
+
 ### Hazards
 
 A blocker is something a sync run hit. A *hazard* is a condition `git-sync
@@ -336,13 +343,6 @@ ones too). Branches are selected as in a sync run, except that an unset
 | `<branch>:no-upstream` | No upstream configured (`no upstream`), or the configured upstream ref is gone (`upstream <remote>/<branch> gone`). The branch is never updated. |
 | `<branch>:ahead` | Local commits not on the upstream, diverged or not (`ahead <n>`). Skipped when there is no upstream. |
 | `repo:no-branch` | `fast-forward` mode and no branch can be selected: `no branch selected to fast-forward`. |
-
-Fetches run non-interactively (`GIT_TERMINAL_PROMPT=0`, ssh `BatchMode=yes`),
-so credential prompts fail the fetch instead of hanging. Stalled transfers
-also fail instead of hanging: ssh gets `ConnectTimeout=30` and
-`ServerAliveInterval=15`/`ServerAliveCountMax=3`, and http fetches abort below
-1000 B/s for 60s. A repo's own `core.sshCommand` or a caller-set
-`GIT_SSH_COMMAND` is respected (and then these ssh options are not added).
 
 ### Host skips
 
