@@ -2640,7 +2640,8 @@ test_install_sh_release_ref_reports_updated() {
   sed "s/^GS_VERSION=.*/GS_VERSION='9.9.9'/" "$T/src/git-sync" > "$T/src/g" && mv "$T/src/g" "$T/src/git-sync" &&
   git -C "$T/src" commit -qam next &&
   git -C "$T/src" archive --prefix=git-sync-v9.9.9/ -o "$T/archive.tar.gz" HEAD &&
-  assert_contains "$(GIT_SYNC_REF=v9.9.9 oneliner)" "git-sync updated 0.0.0 → 9.9.9"
+  assert_contains "$(GIT_SYNC_REF=v9.9.9 oneliner)" \
+    "git-sync updated $(sed -n "s/^GS_VERSION='\(.*\)'$/\1/p" "$ROOT/git-sync") → 9.9.9"
 }
 # setup_version VERSION REF: runs the one-liner for a source whose GS_VERSION is VERSION.
 setup_version() {
