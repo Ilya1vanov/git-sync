@@ -32,20 +32,20 @@ GS_ORIG_SSH_CMD=${GIT_SSH_COMMAND-}
 GS_JOB=0
 
 # ---- util ----
-die() { echo "git-sync: $*" >&2; exit 1; }
+die() { printf '%s\n' "git-sync: $*" >&2; exit 1; }
 # usage_die CMD PROBLEM: the one usage-error path (exit 2). An empty CMD is an
 # error outside any command (unknown command).
 usage_die() {
   if [ -n "$1" ]; then
-    echo "git-sync $1: $2" >&2
+    printf '%s\n' "git-sync $1: $2" >&2
     echo "Run 'git-sync $1 --help' for usage." >&2
   else
-    echo "git-sync: $2" >&2
+    printf '%s\n' "git-sync: $2" >&2
     echo "Run 'git-sync help' for usage." >&2
   fi
   exit 2
 }
-warn() { echo "git-sync: warning: $*" >&2; }
+warn() { printf '%s\n' "git-sync: warning: $*" >&2; }
 now() { date +%Y-%m-%dT%H:%M:%S%z; }
 version_string() { echo "$GS_VERSION"; }
 
@@ -193,7 +193,7 @@ validate_value() {
       set -f
       for w in $v; do
         if ! git check-ref-format --branch "$w" >/dev/null 2>&1; then
-          echo "git-sync: invalid branch name: $w" >&2; set +f; return 1
+          printf '%s\n' "git-sync: invalid branch name: $w" >&2; set +f; return 1
         fi
       done
       set +f ;;
@@ -222,7 +222,7 @@ validate_value() {
       for w in $v; do
         case "$w" in
           finished|blocked|update) ;;
-          *) echo "git-sync: invalid notify event: $w (allowed: finished blocked update)" >&2; set +f; return 1 ;;
+          *) printf '%s\n' "git-sync: invalid notify event: $w (allowed: finished blocked update)" >&2; set +f; return 1 ;;
         esac
       done
       set +f ;;
@@ -1245,7 +1245,7 @@ cmd___hazards() {
 self_path() {
   local d
   d=$(cd -P "$(dirname "$0")" && pwd) || return 1
-  echo "$d/$(basename "$0")"
+  printf '%s\n' "$d/$(basename "$0")"
 }
 
 xml_escape() {
@@ -1684,7 +1684,7 @@ cmd_install() {
   fi
   if repo_listed "$repo"; then
     install_unexclude "$repo"
-    echo "Already installed: $repo"
+    printf '%s\n' "Already installed: $repo"
     return 0
   fi
   git config -f "$GS_CONFIG" --add sync.repo "$repo" || die "cannot write $GS_CONFIG"
@@ -1695,7 +1695,7 @@ cmd_install() {
     GIT_TERMINAL_PROMPT=0 git -C "$repo" remote set-head origin --auto >/dev/null 2>&1 ||
       warn "could not determine origin/HEAD for $repo"
   fi
-  echo "Installed: $repo"
+  printf '%s\n' "Installed: $repo"
 }
 
 # install_unexclude REPO: an explicit install undoes the repo's exclusion.
@@ -1720,11 +1720,11 @@ install_root() {
   # Also on an already-watched root, so a fresh clone is picked up right away.
   [ "$root" = 0 ] || install_children "$dir" 1 || rc=$?
   if root_watched "$dir"; then
-    echo "Already watched: $dir"
+    printf '%s\n' "Already watched: $dir"
   else
     git config -f "$GS_CONFIG" --add sync.root "$dir" || die "cannot write $GS_CONFIG"
     log_msg INFO "watch: $dir"
-    echo "Watching: $dir"
+    printf '%s\n' "Watching: $dir"
   fi
   [ "$root" = 1 ] || echo "Its repos are installed at the next 'git-sync sync --all'."
   return "$rc"
@@ -1804,7 +1804,7 @@ install_children() {
     fi
     # Subshell: cmd_install calls die on failure; keep going with the rest.
     if out=$(cmd_install -- "$child"); then
-      echo "$out"
+      printf '%s\n' "$out"
       case "$out" in
         "Already installed:"*) already=$((already + 1)) ;;
         *) added=$((added + 1)) ;;
@@ -1869,7 +1869,7 @@ unwatch_dir() {
   root_watched "$dir" || die "not a watched root: $dir"
   git config -f "$GS_CONFIG" --fixed-value --unset-all sync.root "$dir" || die "cannot write $GS_CONFIG"
   log_msg INFO "unwatch: $dir"
-  echo "Unwatched: $dir"
+  printf '%s\n' "Unwatched: $dir"
   while IFS= read -r ex; do
     [ -n "$ex" ] && [ "$(dirname "$ex")" = "$dir" ] || continue
     git config -f "$GS_CONFIG" --fixed-value --unset-all sync.exclude "$ex" || die "cannot write $GS_CONFIG"
@@ -1890,7 +1890,7 @@ uninstall_children() {
     found=$((found + 1))
     # Subshell: cmd_uninstall calls die on failure; keep going with the rest.
     if out=$(cmd_uninstall -- "$repo"); then
-      echo "$out"
+      printf '%s\n' "$out"
       done_=$((done_ + 1))
     else
       failed=$((failed + 1))
@@ -1944,8 +1944,8 @@ cmd_uninstall() {
   git -C "$repo" config --remove-section git-sync 2>/dev/null
   rm -f "$(status_file "$repo")"
   log_msg INFO "uninstall: $repo"
-  echo "Uninstalled: $repo"
-  [ -z "$wroot" ] || echo "Excluded from watched root $wroot"
+  printf '%s\n' "Uninstalled: $repo"
+  [ -z "$wroot" ] || printf '%s\n' "Excluded from watched root $wroot"
 }
 
 cmd_list() {
@@ -2050,7 +2050,7 @@ cmd_sync() {
       listed=1
     else
       listed=0
-      echo "hint: not in sync list; run 'git-sync install $repo' to track it" >&2
+      printf '%s\n' "hint: not in sync list; run 'git-sync install $repo' to track it" >&2
     fi
   else
     listed=1
@@ -2100,7 +2100,7 @@ EOF
     if [ "$count" = 1 ]; then noun=remote; else noun=remotes; fi
     report="$host: unreachable, $count $noun skipped"
     log_msg WARN "$report"
-    [ "$GS_JOB" = 1 ] || echo "$report"
+    [ "$GS_JOB" = 1 ] || printf '%s\n' "$report"
     NOTIFY_HOSTS="$NOTIFY_HOSTS; $host unreachable ($count skipped)"
   done <<EOF
 $hosts
@@ -2142,9 +2142,9 @@ cmd_config() {
       v=$(cfg_get "$k" "$repo")
       src=$(cfg_source "$k" "$repo")
       if [ "$src" = default ] && [ "$k" = sync.branches ]; then
-        echo "$k = $v (default: repository default branch)"
+        printf '%s\n' "$k = $v (default: repository default branch)"
       else
-        echo "$k = $v ($src)"
+        printf '%s\n' "$k = $v ($src)"
       fi
     done
     return 0
@@ -2518,20 +2518,20 @@ status_local() {
   root=$(dirname "$repo")
   if repo_listed "$repo"; then
     status_render 1 0 "$repo"
-    if root_watched "$root"; then echo "  watched root:  $root"; fi
+    if root_watched "$root"; then printf '%s\n' "  watched root:  $root"; fi
     hazards_print "$repo"
     status_warnings
     return 0
   fi
-  echo "$repo"
+  printf '%s\n' "$repo"
   if repo_excluded "$repo"; then
     if root_watched "$root"; then
-      echo "excluded from watched root $root (run 'git-sync install' to add it back)"
+      printf '%s\n' "excluded from watched root $root (run 'git-sync install' to add it back)"
     else
       echo "excluded (run 'git-sync install' to add it back)"
     fi
   elif root_watched "$root"; then
-    echo "watched ($root), not installed yet: the next 'sync --all' installs it"
+    printf '%s\n' "watched ($root), not installed yet: the next 'sync --all' installs it"
     status_warnings
   else
     echo "not installed (run 'git-sync install')"
@@ -2553,14 +2553,14 @@ release_url() {
 
 # update_lookup_fail REASON: the tag lookup failed; nothing was changed.
 update_lookup_fail() {
-  echo "git-sync: could not look up the latest release ($1). Nothing was changed." >&2
+  printf '%s\n' "git-sync: could not look up the latest release ($1). Nothing was changed." >&2
   exit 1
 }
 
 # update_download VERSION URL FILE SECS: downloads URL to FILE, or fails the update.
 update_download() {
   curl -fsSL --max-time "$4" "$2" -o "$3" 2>/dev/null || {
-    echo "git-sync: could not download git-sync $1 (cannot download $2). Nothing was changed." >&2
+    printf '%s\n' "git-sync: could not download git-sync $1 (cannot download $2). Nothing was changed." >&2
     exit 1
   }
 }

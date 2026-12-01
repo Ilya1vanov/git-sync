@@ -2082,6 +2082,13 @@ test_hazards_no_ahead_without_upstream() {
   git commit -q --allow-empty -m l1 && git branch -q --unset-upstream develop && out=$(gs status) &&
   assert_contains "$out" "develop:no-upstream" && assert_not_contains "$out" "develop:ahead"
 }
+test_backslashes_in_paths_and_values_print_verbatim() {
+  # dash's echo expands \n, \t, \c: output of arbitrary data must not go through it
+  make_repos 'w\nx\ty' && out=$(gs install "$WORK") &&
+  assert_eq "$out" "Installed: $WORK" &&
+  out=$(gs status "$WORK" | head -n 1) && assert_eq "$out" "$WORK" &&
+  out=$(gs uninstall "$WORK") && assert_eq "$out" "Uninstalled: $WORK"
+}
 test_status_local_states_full_paths_with_spaces_and_colons() {
   make_repos && touch "$T/loaded" && R="$T/ro ot: a" && mkdir "$R" && gs install -rw "$R" >/dev/null &&
   git clone -q "$T/remote.git" "$R/pend: 1" && git clone -q "$T/remote.git" "$R/exc: 2" &&
