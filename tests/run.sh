@@ -2015,6 +2015,23 @@ test_notify_only_in_job_and_enabled() {
   git -C "$WORK" remote add dead2 "$T/nope2.git" &&
   quiet "$GS" sync --all --job && assert_contains "$(ncalls)" "git-sync: work|fetch-failed:dead2"
 }
+test_notify_linux_send() {
+  gs notifications enable >/dev/null && make_repos && gs install "$WORK" >/dev/null &&
+  git -C "$WORK" remote add dead "$T/nope.git" && mkdir "$T/nsbin" &&
+  printf '#!/bin/sh\nprintf "%%s|%%s\\n" "$1" "$2" >> "%s/ns.calls"\n' "$T" > "$T/nsbin/notify-send" &&
+  chmod +x "$T/nsbin/notify-send" &&
+  ( unset GIT_SYNC_NOTIFY_CMD; export GIT_SYNC_OS=Linux; PATH="$T/nsbin:$PATH"; quiet "$GS" sync --all --job ) &&
+  assert_eq "$(cat "$T/ns.calls")" "git-sync: work|fetch-failed:dead" &&
+  assert_eq "$(ncalls)" ""
+}
+test_notify_linux_missing_send() {
+  ! command -v notify-send >/dev/null 2>&1 || return 0 # a real notify-send would answer
+  gs notifications enable >/dev/null && make_repos && gs install "$WORK" >/dev/null &&
+  git -C "$WORK" remote add dead "$T/nope.git" &&
+  ( unset GIT_SYNC_NOTIFY_CMD; export GIT_SYNC_OS=Linux; quiet "$GS" sync --all --job; echo $? > "$T/rc" ) &&
+  assert_eq "$(cat "$T/rc")" "$(quiet "$GS" sync --all --job; echo $?)" &&
+  assert_contains "$(cat "$GIT_SYNC_HOME/git-sync.log" 2>/dev/null)" "notification failed"
+}
 test_notify_blocked_dedupe() {
   gs notifications enable >/dev/null && make_repos && gs install "$WORK" >/dev/null &&
   git -C "$WORK" remote add dead "$T/nope.git" &&

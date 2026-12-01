@@ -534,10 +534,14 @@ With `finished`, each unreachable host that caused [host skips](#host-skips) is
 appended to the counts: `40 repos: 38 ok, 2 blocked, 0 failed; github.com unreachable (5 skipped)`.
 A legacy `start` in `notify.events` is ignored.
 
-Delivery uses `osascript`, so notifications appear as coming from "Script
-Editor". You may need to allow notifications for Script Editor in System
+On macOS, delivery uses `osascript`, so notifications appear as coming from
+"Script Editor". You may need to allow notifications for Script Editor in System
 Settings > Notifications. Delivery from a launchd agent is not guaranteed;
 failures are logged and ignored.
+
+On Linux, delivery uses `notify-send` (optional) and needs a desktop session bus.
+It is best-effort: without `notify-send` or a session bus, the run only logs
+`notification failed` and is otherwise unaffected.
 
 ## Removal
 

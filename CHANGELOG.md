@@ -13,6 +13,7 @@
 - The agent's stdout/stderr file is now `~/.git-sync/agent.log` instead of `launchd.log`; `start` removes a leftover `launchd.log`.
 - Setup prints the completion and "Next:" hints only the first time; updating or re-running the setup line over an existing copy no longer repeats them.
 - The offline check reads the kernel routing tables (`/proc/net/route`, `/proc/net/ipv6_route`) on Linux and counts as online on unknown platforms; the macOS check is unchanged.
+- On Linux, job-run notifications go through `notify-send`; a missing `notify-send` or desktop session bus only logs `notification failed`.
 
 ## v0.1.0 (2026-12-01)
 
