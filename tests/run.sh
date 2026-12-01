@@ -144,10 +144,10 @@ test_unknown_command_exit2() {
 test_install_creates_home_private() {
   make_repos && gs install "$WORK" >/dev/null &&
   assert_eq "$(git config -f "$GIT_SYNC_HOME/config" --get-all sync.repo)" "$WORK" &&
-  [ -d "$GIT_SYNC_HOME/status" ] && assert_eq "$(stat -f %Lp "$GIT_SYNC_HOME")" 700 &&
+  [ -d "$GIT_SYNC_HOME/status" ] && assert_eq "$(perms "$GIT_SYNC_HOME")" rwx------ &&
   ! git config -f "$GIT_SYNC_HOME/config" sync.period >/dev/null &&
   chmod 755 "$GIT_SYNC_HOME" && gs sync "$WORK" >/dev/null &&
-  assert_eq "$(stat -f %Lp "$GIT_SYNC_HOME")" 700
+  assert_eq "$(perms "$GIT_SYNC_HOME")" rwx------
 }
 # A home that cannot be made private (foreign owner, no POSIX modes) is warned
 # about, once per run, but does not stop git-sync.
@@ -162,11 +162,11 @@ test_home_chmod_failure_warns_once() {
 }
 test_start_creates_home_private() {
   gs start >/dev/null && assert_file "$GIT_SYNC_AGENTS_DIR/com.git-sync.agent.plist" &&
-  assert_eq "$(stat -f %Lp "$GIT_SYNC_HOME")" 700
+  assert_eq "$(perms "$GIT_SYNC_HOME")" rwx------
 }
 test_sync_creates_home_private() {
   make_repos && gs sync "$WORK" >/dev/null 2>&1 &&
-  [ -d "$GIT_SYNC_HOME/status" ] && assert_eq "$(stat -f %Lp "$GIT_SYNC_HOME")" 700
+  [ -d "$GIT_SYNC_HOME/status" ] && assert_eq "$(perms "$GIT_SYNC_HOME")" rwx------
 }
 test_read_commands_on_fresh_home_create_nothing() {
   assert_eq "$(gs list)" "No repos." &&
@@ -189,7 +189,7 @@ test_init_is_unknown_command() {
 test_config_set_on_fresh_home() {
   gs config --global --unset sync.period && assert_no_file "$GIT_SYNC_HOME" &&
   gs config --global sync.period 30m && assert_eq "$(gs config sync.period)" 30m &&
-  assert_eq "$(stat -f %Lp "$GIT_SYNC_HOME")" 700
+  assert_eq "$(perms "$GIT_SYNC_HOME")" rwx------
 }
 test_notifications_write_failure_is_error() {
   gs config --global sync.period 30m && touch "$GIT_SYNC_HOME/config.lock" &&
@@ -199,12 +199,12 @@ test_notifications_write_failure_is_error() {
 }
 test_notifications_enable_on_fresh_home() {
   assert_contains "$(gs notifications enable)" "enabled" &&
-  assert_eq "$(stat -f %Lp "$GIT_SYNC_HOME")" 700
+  assert_eq "$(perms "$GIT_SYNC_HOME")" rwx------
 }
 test_install_sh_copies() {
-  PREFIX="$T/bin2" sh "$ROOT/install.sh" >/dev/null && [ -x "$T/bin2/git-sync" ] &&
+  PREFIX="$T/bin2" $SH "$INSTALL_SH" >/dev/null && [ -x "$T/bin2/git-sync" ] &&
   assert_eq "$("$T/bin2/git-sync" --version)" "$(gs --version)" &&
-  PREFIX="$T/bin2" sh "$ROOT/install.sh" >/dev/null
+  PREFIX="$T/bin2" $SH "$INSTALL_SH" >/dev/null
 }
 test_version_is_semver_and_creates_no_home() {
   assert_eq "$(gs --version | sed 's/[0-9][0-9]*/N/g')" "git-sync N.N.N" && assert_no_file "$GIT_SYNC_HOME" &&
@@ -216,11 +216,11 @@ test_sync_logs_version() {
 }
 test_install_sh_dev_version_is_the_same_clean_or_dirty() {
   make_src && v=$(gs --version) &&
-  out=$(PREFIX="$T/b in" XDG_DATA_HOME="$T/share" sh "$T/src/install.sh") &&
+  out=$(PREFIX="$T/b in" XDG_DATA_HOME="$T/share" $SH "$T/src/install.sh") &&
   assert_contains "$out" "Set up $v in $T/b in/git-sync" &&
   assert_eq "$("$T/b in/git-sync" --version)" "$v" &&
   echo >> "$T/src/git-sync-completion.sh" &&
-  out=$(PREFIX="$T/b in" XDG_DATA_HOME="$T/share" sh "$T/src/install.sh") &&
+  out=$(PREFIX="$T/b in" XDG_DATA_HOME="$T/share" $SH "$T/src/install.sh") &&
   assert_contains "$out" "${v#git-sync } is up to date" &&
   assert_eq "$("$T/b in/git-sync" --version)" "$v"
 }
@@ -270,8 +270,8 @@ test_install_sh_reloads_loaded_agent() {
   assert_contains "$out" "Reloading the agent onto $T/b in/git-sync" &&
   assert_contains "$out" "Started (every 20m)" && assert_not_contains "$out" "Note:" &&
   assert_eq "$(grep -c '^bootstrap' "$T/launchctl.calls")" 2 &&
-  out=$(GIT_SYNC_ARCHIVE_URL="file://$T/archive.tar.gz" PREFIX="$T/new" sh < "$ROOT/install.sh") &&
-  assert_eq "$(plutil -extract ProgramArguments.0 raw "$p")" "$T/new/git-sync" &&
+  out=$(GIT_SYNC_ARCHIVE_URL="file://$T/archive.tar.gz" PREFIX="$T/new" $SH < "$INSTALL_SH") &&
+  assert_eq "$(plist_arg "$p" 0)" "$T/new/git-sync" &&
   assert_contains "$out" "Note: the agent ran $T/b in/git-sync before; that copy still exists." &&
   assert_eq "$(grep -c '^bootstrap' "$T/launchctl.calls")" 3
 }
@@ -279,7 +279,7 @@ test_install_sh_failed_download_keeps_setup() {
   make_archive && oneliner >/dev/null &&
   cp "$T/b in/git-sync" "$T/before" &&
   GIT_SYNC_ARCHIVE_URL="file://$T/missing.tar.gz" PREFIX="$T/b in" XDG_DATA_HOME="$T/share" \
-    sh < "$ROOT/install.sh" >/dev/null 2>"$T/err"; rc=$?
+    $SH < "$INSTALL_SH" >/dev/null 2>"$T/err"; rc=$?
   [ "$rc" -ne 0 ] && assert_contains "$(cat "$T/err")" "download failed" &&
   cmp -s "$T/b in/git-sync" "$T/before" &&
   assert_eq "$(ls "$T/b in")" "git-sync" &&
@@ -1487,12 +1487,12 @@ test_sync_all_stdin_not_consumed() {
 test_start_writes_plist_and_bootstraps() {
   out=$(gs start) && assert_contains "$out" "Started (every 20m)" &&
   p="$GIT_SYNC_AGENTS_DIR/com.git-sync.agent.plist" && assert_file "$p" &&
-  plutil -lint "$p" >/dev/null &&
-  assert_eq "$(plutil -extract StartInterval raw "$p")" 1200 &&
-  assert_eq "$(plutil -extract RunAtLoad raw "$p")" true &&
-  assert_eq "$(plutil -extract ProgramArguments.0 raw "$p")" "$GS" &&
-  assert_eq "$(plutil -extract ProgramArguments.3 raw "$p")" "--job" &&
-  assert_eq "$(plutil -extract EnvironmentVariables.GIT_SYNC_HOME raw "$p")" "$GIT_SYNC_HOME" &&
+  grep -q '^<plist version' "$p" &&
+  assert_eq "$(plist_get "$p" StartInterval)" 1200 &&
+  assert_eq "$(plist_get "$p" RunAtLoad)" true &&
+  assert_eq "$(plist_arg "$p" 0)" "$GS" &&
+  assert_eq "$(plist_arg "$p" 3)" "--job" &&
+  assert_eq "$(plist_get "$p" EnvironmentVariables.GIT_SYNC_HOME)" "$GIT_SYNC_HOME" &&
   assert_contains "$(cat "$T/launchctl.calls")" "bootstrap gui/$(id -u) $p"
 }
 test_start_logs_to_agent_log_and_removes_launchd_log() {
@@ -1513,7 +1513,7 @@ test_start_idempotent_and_stop() {
 }
 test_period_change_reloads_agent() {
   gs start >/dev/null && gs config --global sync.period 1h &&
-  assert_eq "$(plutil -extract StartInterval raw "$GIT_SYNC_AGENTS_DIR/com.git-sync.agent.plist")" 3600
+  assert_eq "$(plist_get "$GIT_SYNC_AGENTS_DIR/com.git-sync.agent.plist" StartInterval)" 3600
 }
 test_period_change_without_agent_does_not_start() {
   gs config --global sync.period 1h &&
@@ -1889,9 +1889,9 @@ test_hazards_none_for_excluded_and_pending_watch() {
 }
 test_hazards_read_only_keeps_status_file() {
   hz_setup && git config git-sync.branches "develop nope" && quiet "$GS" sync --all && sf=$(sf_of "$WORK") &&
-  c=$(cat "$sf") && m=$(stat -f %m "$sf") && sleep 1 &&
+  c=$(cat "$sf") && touch -r "$sf" "$T/mref" && sleep 1 &&
   gs status >/dev/null && gs status -a >/dev/null && gs status -av >/dev/null &&
-  assert_eq "$(cat "$sf")" "$c" && assert_eq "$(stat -f %m "$sf")" "$m"
+  assert_eq "$(cat "$sf")" "$c" && { [ ! "$sf" -nt "$T/mref" ] || fail "status file rewritten"; }
 }
 test_hazards_no_ahead_without_upstream() {
   hz_setup "w: 1" && git config git-sync.branches develop && git checkout -q develop &&
@@ -2555,14 +2555,14 @@ test_bash_no_git_subcommand_clash() {
 }
 test_install_sh_completion() {
   f="$T/share/git-sync/git-sync-completion.sh" &&
-  out=$(PREFIX="$T/bin2" XDG_DATA_HOME="$T/share" sh "$ROOT/install.sh") &&
+  out=$(PREFIX="$T/bin2" XDG_DATA_HOME="$T/share" $SH "$INSTALL_SH") &&
   [ -x "$T/bin2/git-sync" ] && cmp -s "$f" "$COMP" &&
   assert_contains "$out" "Set up git-sync " && assert_contains "$out" " and $f" &&
   assert_contains "$out" "[ -f \"$f\" ] && . \"$f\"" &&
   assert_contains "$out" "Next: run 'git-sync install' inside a repo, then 'git-sync start'." &&
-  PREFIX="$T/bin2" XDG_DATA_HOME="$T/share" sh "$ROOT/install.sh" >/dev/null &&
+  PREFIX="$T/bin2" XDG_DATA_HOME="$T/share" $SH "$INSTALL_SH" >/dev/null &&
   assert_eq "$(ls "$T/share/git-sync")" "git-sync-completion.sh" &&
-  out=$(PREFIX="$T/bin3" sh "$ROOT/install.sh") &&
+  out=$(PREFIX="$T/bin3" $SH "$INSTALL_SH") &&
   cmp -s "$HOME/.local/share/git-sync/git-sync-completion.sh" "$COMP"
 }
 
@@ -2601,10 +2601,10 @@ make_updates() {
   for v in "$@"; do
     d=$T/dl/v$v
     mkdir -p "$d" "$T/stage/git-sync-$v" &&
-    sed "s/^GS_VERSION=.*/GS_VERSION='$v'/" "$ROOT/git-sync" > "$T/stage/git-sync-$v/git-sync" &&
+    sed "s/^GS_VERSION=.*/GS_VERSION='$v'/" "$GS" > "$T/stage/git-sync-$v/git-sync" &&
     cp "$COMP" "$T/stage/git-sync-$v/" &&
     tar -czf "$d/archive.tar.gz" -C "$T/stage" "git-sync-$v" &&
-    cp "$ROOT/install.sh" "$d/install.sh" &&
+    cp "$INSTALL_SH" "$d/install.sh" &&
     all="## v$v (2026-01-01)
 
 - Change $v.
@@ -2614,7 +2614,7 @@ $all" &&
     git -C "$T/relwork" tag -a "v$v" -m "v$v" || return 1
   done
   { [ $# -eq 0 ] || git -C "$T/relwork" push -q "$T/releases.git" --tags; } &&
-  mkdir -p "$T/b in" && sed "s/^GS_VERSION=.*/GS_VERSION='0.1.0'/" "$ROOT/git-sync" > "$T/b in/git-sync" &&
+  mkdir -p "$T/b in" && sed "s/^GS_VERSION=.*/GS_VERSION='0.1.0'/" "$GS" > "$T/b in/git-sync" &&
   chmod 755 "$T/b in/git-sync"
 }
 # upd ARG...: the running copy's command, pointed at the local releases and downloads.
@@ -2668,7 +2668,7 @@ test_update_reloads_a_loaded_agent() {
   make_updates 0.1.0 0.2.0 && upd start >/dev/null &&
   upd update -y </dev/null >/dev/null &&
   assert_eq "$(grep -c '^bootstrap' "$T/launchctl.calls")" 2 &&
-  assert_eq "$(plutil -extract ProgramArguments.0 raw "$GIT_SYNC_AGENTS_DIR/com.git-sync.agent.plist")" "$T/b in/git-sync"
+  assert_eq "$(plist_arg "$GIT_SYNC_AGENTS_DIR/com.git-sync.agent.plist" 0)" "$T/b in/git-sync"
 }
 # The branch install carries this clone's GS_VERSION, so the release must be newer
 # than any real one, or update is a no-op that passes only while they are equal.
@@ -2688,7 +2688,7 @@ test_install_sh_release_ref_reports_updated() {
 }
 # setup_version VERSION REF: runs the one-liner for a source whose GS_VERSION is VERSION.
 setup_version() {
-  sed "s/^GS_VERSION=.*/GS_VERSION='$1'/" "$ROOT/git-sync" > "$T/g" && rm -rf "$T/src" && make_src &&
+  sed "s/^GS_VERSION=.*/GS_VERSION='$1'/" "$GS" > "$T/g" && rm -rf "$T/src" && make_src &&
   cp "$T/g" "$T/src/git-sync" && git -C "$T/src" commit -qam "v$1" &&
   git -C "$T/src" archive --prefix=git-sync-x/ -o "$T/archive.tar.gz" HEAD &&
   GIT_SYNC_REF=$2 oneliner
@@ -2770,7 +2770,7 @@ test_update_interrupt_reaps_lookup_and_cleans_up() {
   done
 }
 test_update_ignores_an_unrelated_install_sh_beside_an_installed_copy() {
-  make_updates 0.1.0 0.2.0 && cp "$ROOT/install.sh" "$T/b in/install.sh" &&
+  make_updates 0.1.0 0.2.0 && cp "$INSTALL_SH" "$T/b in/install.sh" &&
   upd update -y </dev/null >/dev/null 2>&1 && assert_eq "$(upd --version)" "git-sync 0.2.0"
 }
 test_update_refuses_in_a_clone() {
@@ -2933,7 +2933,7 @@ make_release() {
   git -C "$T/rel" push -q origin develop && git -C "$T/rel" push -q origin develop:main &&
   git -C "$T/rel" branch main && git -C "$T/rel" fetch -q origin
 }
-rel() { (cd "$T/rel" && sh release.sh "$@"); }
+rel() { (cd "$T/rel" && $SH release.sh "$@"); }
 # refs_state: everything a refused release must leave alone.
 refs_state() {
   { git -C "$T/rel" for-each-ref; git -C "$T/rel-origin.git" for-each-ref; git -C "$T/rel" status --porcelain
@@ -3054,10 +3054,38 @@ run_one() {
   printf '%s%s %s\n' "${out:+$out
 }" "$r" "$1"; [ "$r" = PASS ]
 }
-if [ "${1:-}" = --one ]; then run_one "$2"; exit; fi
+# capped_one TEST: run_one in its own process group with a watchdog (GS_TEST_CAP seconds),
+# so a hung test is killed and reported as FAIL instead of blocking the run.
+capped_one() {
+  local o pid wd rc
+  o=$(mktemp "${TMPDIR:-/tmp}/gs-one.XXXXXX") || return 1
+  set -m
+  GS_TEST_INNER=1 sh "$0" --one "$1" >"$o" 2>&1 &
+  pid=$!
+  ( sleep "$GS_TEST_CAP"; : > "$o.timeout"; kill -TERM -- "-$pid"; sleep 2; kill -KILL -- "-$pid" ) >/dev/null 2>&1 &
+  wd=$!
+  wait "$pid"; rc=$?
+  kill -TERM -- "-$wd" 2>/dev/null
+  if [ -e "$o.timeout" ]; then
+    sed -e '/^\(PASS\|FAIL\) /d' "$o"
+    echo "FAIL $1 (timed out after ${GS_TEST_CAP}s)"; rc=1
+  else
+    cat "$o"
+  fi
+  rm -f "$o" "$o.timeout"
+  return "$rc"
+}
+if [ "${1:-}" = --one ]; then
+  # GS_TEST_CAP: per-test time limit in seconds (default 300 under GS_TEST_SH, else none; 0 = none)
+  : "${GS_TEST_CAP:=$([ -n "${GS_TEST_SH:-}" ] && echo 300 || echo 0)}"
+  if [ "$GS_TEST_CAP" -gt 0 ] && [ -z "${GS_TEST_INNER:-}" ]; then capped_one "$2"; else run_one "$2"; fi
+  exit
+fi
+# GS_TEST_SH: the staging dir made while sourcing the helpers is ours to remove.
+[ -z "${GS_TEST_SH:-}" ] || trap 'rm -rf "$GS_TEST_STAGE"' EXIT
 # Tests run in parallel (GS_TEST_JOBS, default: the CPU count, at most 8: more
 # jobs make the process-heavy tests slower than they gain); each has its own sandbox.
-JOBS=${GS_TEST_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}
+JOBS=${GS_TEST_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
 [ -n "${GS_TEST_JOBS:-}" ] || [ "$JOBS" -le 8 ] || JOBS=8
 # Results are printed as each test finishes; awk counts them and sets the exit code.
 printf '%s\n' $TESTS | xargs -P "$JOBS" -n1 sh "$0" --one 2>&1 |

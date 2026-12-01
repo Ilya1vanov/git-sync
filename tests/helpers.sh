@@ -8,11 +8,36 @@ if [ -z "${ROOT:-}" ]; then
 fi
 GS="$ROOT/git-sync"
 COMP="$ROOT/git-sync-completion.sh"
+# GS_TEST_SH=<shell> runs git-sync and the installer under that shell: $GS then is a copy
+# in a staging dir ($GS_TEST_STAGE, made once per run) whose #! line names the shell.
+# $SH runs the other scripts (install.sh, release.sh); unset it is plain sh as before.
+SH=${GS_TEST_SH:-sh}; INSTALL_SH="$ROOT/install.sh"
+if [ -n "${GS_TEST_SH:-}" ]; then
+  if [ -z "${GS_TEST_STAGE:-}" ]; then
+    GS_TEST_STAGE=$(mktemp -d "${TMPDIR:-/tmp}/gs-stage.XXXXXX") || return 1 2>/dev/null || exit 1
+    GS_TEST_STAGE=$(cd -P "$GS_TEST_STAGE" && pwd); export GS_TEST_STAGE
+    { printf '#!%s\n' "$GS_TEST_SH"; sed 1d "$GS"; } > "$GS_TEST_STAGE/git-sync" &&
+      chmod 755 "$GS_TEST_STAGE/git-sync" &&
+      cp "$COMP" "$ROOT/install.sh" "$GS_TEST_STAGE/" || return 1 2>/dev/null || exit 1
+  fi
+  GS="$GS_TEST_STAGE/git-sync"; INSTALL_SH="$GS_TEST_STAGE/install.sh"
+fi
 fail() { echo "    $*" >&2; return 1; }
 assert_eq() { [ "$1" = "$2" ] || fail "expected [$2] got [$1]${3:+ ($3)}"; }
 assert_contains() { case "$1" in *"$2"*) ;; *) fail "expected to contain [$2] in: $1";; esac; }
 assert_not_contains() { case "$1" in *"$2"*) fail "expected NOT to contain [$2] in: $1";; *) ;; esac; }
 assert_file() { [ -f "$1" ] || fail "missing file $1"; }
+# perms PATH: the permission string of PATH (rwx------), the same on BSD and GNU.
+perms() { ls -ld "$1" | cut -c2-10; }
+# plist_get FILE KEY: the value after <key>KEY</key> (last dotted component; <true/> reads as true),
+# for the agent plist's fixed layout.
+plist_get() {
+  awk -v k="${2##*.}" '$0 ~ "<key>" k "</key>" {f=1; next} f {if ($0 ~ /<true\/>/) {print "true"; exit} gsub(/<[^>]*>/, ""); gsub(/^ +/, ""); print; exit}' "$1"
+}
+# plist_arg FILE N: the Nth (from 0) ProgramArguments entry.
+plist_arg() {
+  awk -v n="$2" '/<key>ProgramArguments<\/key>/ {f=1; next} f && /<\/array>/ {exit} f && /<string>/ {if (i++ == n) {gsub(/<[^>]*>/, ""); gsub(/^ +/, ""); print; exit}}' "$1"
+}
 assert_no_file() { [ ! -e "$1" ] || fail "unexpected file $1"; }
 
 # Fresh sandbox; called at the start of every test (inside its subshell).
@@ -96,7 +121,7 @@ gs() {
 # make_src: commits git-sync's distributed files into a fresh repo $T/src.
 make_src() {
   mkdir -p "$T/src" &&
-  cp "$ROOT/git-sync" "$ROOT/git-sync-completion.sh" "$ROOT/install.sh" "$T/src/" &&
+  cp "$GS" "$COMP" "$INSTALL_SH" "$T/src/" &&
   git -C "$T/src" init -q && git -C "$T/src" add -A && git -C "$T/src" commit -qm src
 }
 # make_archive: make_src, then $T/archive.tar.gz from git archive, laid out like a GitHub archive (top dir git-sync-main/).
@@ -107,7 +132,7 @@ make_archive() {
 # into "$T/b in" and $T/share.
 oneliner() {
   GIT_SYNC_ARCHIVE_URL="file://$T/archive.tar.gz" PREFIX="$T/b in" XDG_DATA_HOME="$T/share" \
-    sh < "$ROOT/install.sh"
+    $SH < "$ROOT/install.sh"
 }
 # quiet CMD...: run, discard output, always succeed (for steps whose exit code is not under test).
 quiet() { "$@" >/dev/null 2>&1; return 0; }
