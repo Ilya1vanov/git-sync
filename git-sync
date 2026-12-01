@@ -1336,7 +1336,7 @@ notify() {
         notify-send "$1" "$2" </dev/null >/dev/null 2>&1 ||
           log_msg WARN "notification failed"
         ;;
-      *)
+      Darwin)
         osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' "$1" "$2" </dev/null >/dev/null 2>&1 ||
           log_msg WARN "notification failed"
         ;;

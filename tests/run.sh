@@ -2117,6 +2117,14 @@ test_notify_linux_send() {
   assert_eq "$(cat "$T/ns.calls")" "git-sync: work|fetch-failed:dead" &&
   assert_eq "$(ncalls)" ""
 }
+test_notify_unknown_os_uses_no_notifier() {
+  gs notifications enable >/dev/null && make_repos && gs install "$WORK" >/dev/null &&
+  git -C "$WORK" remote add dead "$T/nope.git" && mkdir "$T/nsbin" &&
+  printf '#!/bin/sh\necho called >> "%s/ns.calls"\n' "$T" > "$T/nsbin/osascript" &&
+  cp "$T/nsbin/osascript" "$T/nsbin/notify-send" && chmod +x "$T/nsbin/osascript" "$T/nsbin/notify-send" &&
+  ( unset GIT_SYNC_NOTIFY_CMD; export GIT_SYNC_OS=FreeBSD; PATH="$T/nsbin:$PATH"; quiet "$GS" sync --all --job ) &&
+  assert_no_file "$T/ns.calls"
+}
 test_notify_linux_missing_send() {
   ! command -v notify-send >/dev/null 2>&1 || return 0 # a real notify-send would answer
   gs notifications enable >/dev/null && make_repos && gs install "$WORK" >/dev/null &&
