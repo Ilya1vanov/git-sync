@@ -219,6 +219,49 @@ test_combined_short_flags() {
   assert_eq "$rc" 2 && assert_eq "$(cat "$T/err")" "git-sync status: unknown option: -x
 Run 'git-sync status --help' for usage."
 }
+test_status_short_forms() {
+  make_repos && gs install "$WORK" >/dev/null &&
+  assert_eq "$(gs status -a)" "$(gs status --all)" &&
+  assert_eq "$(gs status -av)" "$(gs status --all --verbose)" &&
+  assert_eq "$(gs status -avl)" "$(gs status --all --verbose --list-order)" &&
+  assert_eq "$(gs status -a -v -l)" "$(gs status --all -v -l)" &&
+  gs status -v >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 2 && assert_eq "$(cat "$T/err")" "git-sync status: --verbose needs --all
+Run 'git-sync status --help' for usage." &&
+  gs status --verbose "$WORK" >/dev/null 2>&1; assert_eq $? 2
+}
+test_sync_short_all() {
+  make_repos && gs install "$WORK" >/dev/null &&
+  gs sync -a >/dev/null 2>&1 && gs sync -a "$WORK" >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 2 && assert_contains "$(cat "$T/err")" "git-sync sync: " &&
+  assert_contains "$(gs status --all)" "$WORK"
+}
+test_config_short_forms() {
+  gs config -g sync.period 1h && assert_eq "$(gs config -g sync.period)" 1h &&
+  gs config -gu sync.period && assert_eq "$(gs config -g sync.period)" 20m &&
+  gs config --force foo.bar x >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 2 && assert_eq "$(cat "$T/err")" "git-sync config: unknown option: --force
+Run 'git-sync config --help' for usage." &&
+  gs config -g foo.bar x >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 2 && assert_contains "$(cat "$T/err")" "unknown key: foo.bar"
+}
+test_config_double_dash_value() {
+  gs config -g sync.branches -- -x >/dev/null 2>"$T/err"; rc=$?
+  assert_eq "$rc" 2 && assert_contains "$(cat "$T/err")" "invalid branch name: -x" &&
+  assert_not_contains "$(cat "$T/err")" "unknown option" &&
+  assert_not_contains "$(cat "$T/err")" "too many"
+}
+test_hints_short_flags_as_long() {
+  assert_not_contains "$(hints status -av)" "--all" &&
+  assert_not_contains "$(hints status -av)" "--verbose" &&
+  assert_contains "$(hints status -av)" "--list-order" &&
+  assert_not_contains "$(hints status -al)" "--list-order" &&
+  assert_not_contains "$(hints config -g)" "--global" &&
+  assert_contains "$(hints config -g)" "--unset" &&
+  assert_not_contains "$(hints config -gu)" "--unset" &&
+  assert_not_contains "$(hints config)" "--force" &&
+  assert_eq "$(hints config -gu | grep -c '^sync.period')" 1
+}
 test_usage_errors_unified() {
   for c in "install a b" "uninstall a b" "list x" "notifications enable x" "start foo" "stop foo" "status a b" "sync a b" "config a b c"; do
     set -- $c
@@ -496,8 +539,8 @@ test_config_outside_repo_without_global() {
 }
 test_config_unknown_key() {
   { gs config --global foo.bar 1 2>/dev/null; assert_eq $? 2; } &&
-  gs config --global --force foo.bar 1 &&
-  assert_eq "$(git config -f "$GIT_SYNC_HOME/config" foo.bar)" 1
+  { gs config --global --force foo.bar 1 2>/dev/null; assert_eq $? 2; } &&
+  assert_no_file "$GIT_SYNC_HOME/config"
 }
 test_config_sync_repo_forbidden() {
   { gs config --global sync.repo /x 2>"$T/err"; assert_eq $? 2; } &&
@@ -1701,7 +1744,7 @@ test_status_local_installed_ok() {
   assert_contains "$out" "  last run:      20" && assert_contains "$out" "  last success:  20" &&
   assert_not_contains "$out" "Agent:" && assert_not_contains "$out" "Period:" &&
   assert_not_contains "$out" "watched root:" &&
-  assert_eq "$(gs status -v)" "$out"
+  { gs status -v >/dev/null 2>&1; assert_eq $? 2; }
 }
 test_status_local_pending_and_path_arg() {
   make_repos && gs install "$WORK" >/dev/null && mkdir "$WORK/sub" && cd "$T" &&
@@ -1760,7 +1803,7 @@ test_status_local_outside_repo_and_flags() {
   { gs status --all "$WORK" 2>/dev/null; assert_eq $? 2; } &&
   { gs status -l 2>/dev/null; assert_eq $? 2; } &&
   { gs status "$WORK" "$WORK" 2>/dev/null; assert_eq $? 2; } &&
-  gs status -v >/dev/null && gs status --verbose >/dev/null
+  { gs status -v 2>/dev/null; assert_eq $? 2; } && { gs status --verbose 2>/dev/null; assert_eq $? 2; }
 }
 test_status_local_exit_zero_and_home_not_created() {
   make_repos && rm -rf "$GIT_SYNC_HOME" && cd "$WORK" &&

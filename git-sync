@@ -1286,7 +1286,7 @@ Show the sync status of a repo (default: the current one), or the agent state
 and the sync status of all repos.
 
 Options:
-  --all            All repos and the agent state
+  -a, --all        All repos and the agent state
   -v, --verbose    With --all: more detail per repo
   -l, --list-order With --all: list repos in sync-list order
   -h, --help       Show this help
@@ -1311,15 +1311,16 @@ Options:
 EOF
     ;;
     config) cat <<'EOF'
-Usage: git-sync config [--global] [--force] [--unset] [<key> [<value>]]
+Usage: git-sync config [--global] [--unset] [<key> [<value>]]
 
 Show or change configuration.
 
 Options:
-  --global   Use the global config instead of the repo's
-  --force    Allow setting a key git-sync does not know
-  --unset    Remove <key>
-  -h, --help Show this help
+  -g, --global  Use the global config instead of the repo's
+  -u, --unset   Remove <key>
+  -h, --help    Show this help
+
+Use -- before a <value> that starts with a dash.
 EOF
     ;;
     sync) cat <<'EOF'
@@ -1328,7 +1329,7 @@ Usage: git-sync sync [<path> | --all]
 Sync the current (or given) repo, or all listed repos.
 
 Options:
-  --all      Sync every listed repo
+  -a, --all  Sync every listed repo
   -h, --help Show this help
 EOF
     ;;
@@ -1677,7 +1678,7 @@ cmd_sync() {
   while [ $# -gt 0 ]; do
     case "$1" in
       --) shift; break ;;
-      --all) all=1 ;;
+      -a|--all) all=1 ;;
       --job) GS_JOB=1 ;;
       *) usage_die sync "unknown option: $1" ;;
     esac
@@ -1785,15 +1786,14 @@ EOF
 }
 
 cmd_config() {
-  local global=0 force=0 unset=0 key= val= nargs=0 repo= name target k v src
+  local global=0 unset=0 key= val= nargs=0 repo= name target k v src
   args_expand config "$@"
   eval "set -- $GS_ARGS"
   while [ $# -gt 0 ]; do
     case "$1" in
       --) shift; break ;;
-      --global) global=1 ;;
-      --force) force=1 ;;
-      --unset) unset=1 ;;
+      -g|--global) global=1 ;;
+      -u|--unset) unset=1 ;;
       *) usage_die config "unknown option: $1" ;;
     esac
     shift
@@ -1828,23 +1828,16 @@ cmd_config() {
       return ;;
   esac
 
-  if ! cfg_known "$key" && [ "$force" -eq 0 ]; then
+  if ! cfg_known "$key"; then
     usage_die config "unknown key: $key"
   fi
 
   if [ "$nargs" -eq 1 ] && [ "$unset" -eq 0 ]; then
-    if cfg_known "$key"; then
-      cfg_get "$key" "$repo"
-    elif [ "$global" -eq 1 ]; then
-      git config -f "$GS_CONFIG" --get "$key"
-    else
-      [ -n "$repo" ] || usage_die config "not in a git repository; use --global"
-      git -C "$repo" config --get "$key"
-    fi
+    cfg_get "$key" "$repo"
     return $?
   fi
 
-  if [ "$unset" -eq 0 ] && cfg_known "$key"; then
+  if [ "$unset" -eq 0 ]; then
     validate_value "$key" "$val" || exit 2
   fi
 
@@ -1854,11 +1847,7 @@ cmd_config() {
   else
     [ -n "$repo" ] || usage_die config "not in a git repository; use --global"
     target=repo
-    if cfg_known "$key"; then
-      name=$(cfg_repo_name "$key") || usage_die config "$key is global-only; use --global"
-    else
-      name=$key
-    fi
+    name=$(cfg_repo_name "$key") || usage_die config "$key is global-only; use --global"
   fi
 
   if [ "$unset" -eq 1 ]; then
@@ -2073,7 +2062,7 @@ cmd_status() {
       --) shift; break ;;
       -v|--verbose) verbose=1 ;;
       -l|--list-order) list_order=1 ;;
-      --all) all=1 ;;
+      -a|--all) all=1 ;;
       *) usage_die status "unknown option: $1" ;;
     esac
     shift
@@ -2082,6 +2071,7 @@ cmd_status() {
   path=${1:-}
   [ "$all" = 0 ] || [ -z "$path" ] || usage_die status "use either --all or <path>"
   [ "$all" = 1 ] || [ "$list_order" = 0 ] || usage_die status "--list-order needs --all"
+  [ "$all" = 1 ] || [ "$verbose" = 0 ] || usage_die status "--verbose needs --all"
   if [ "$all" = 0 ]; then
     status_local "$path"
     return 0

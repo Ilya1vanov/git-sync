@@ -135,7 +135,8 @@ git working tree (depth 1, hidden folders skipped); linked worktrees resolve to
 their main worktree, so they are counted as already installed. Excluded repos
 (see Watched roots) are skipped and counted in the summary
 (`1 installed, 0 already installed, 0 failed, 1 excluded`).
-Unknown keys are rejected unless `--force` is given. Values of `sync.period`,
+Unknown keys are rejected. A value starting with `-` follows `--`
+(`config <key> -- <value>`). Values of `sync.period`,
 `sync.fetchTimeout`, `sync.jobs`, `sync.jitter` and `log.maxSize` are also
 checked when read, as config files can be edited by hand: an invalid one is
 ignored with a warning (`ignoring invalid value of <name>: <value>`, also
@@ -192,7 +193,7 @@ git-sync status [<path>]
 git-sync status --all [--verbose] [--list-order]
 git-sync start
 git-sync stop
-git-sync config [--global] [--force] [--unset] [<key> [<value>]]
+git-sync config [--global] [--unset] [<key> [<value>]]
 git-sync sync [<path> | --all]
 git-sync notifications [enable|disable]
 git-sync help [<command>]
@@ -200,8 +201,8 @@ git-sync --version
 ```
 
 `git-sync <command> --help` (or `-h`, or `git-sync help <command>`) shows one
-command's options. Short flags combine (`status -vl --all`) and `--` ends
-option parsing. Usage errors print `git-sync <command>: <problem>` on stderr
+command's options. Every option has a short form (`-a`, `-v`, `-l`, `-g`, `-u`), short flags
+combine (`status -avl`) and `--` ends option parsing. Usage errors print `git-sync <command>: <problem>` on stderr
 and exit 2.
 
 - `git-sync sync` syncs the current repo, `sync <path>` the repo containing
@@ -320,7 +321,7 @@ when Git's own thresholds say so. Git's maintenance scheduler
 git-sync status            # the repo containing the current directory: its path,
                            #   then mode, result, last run/success, every blocker
                            #   with its detail, every note, and a "watched root:"
-                           #   line if it is in the sync list (-v is accepted, no effect)
+                           #   line if it is in the sync list
 git-sync status <path>     # the same for the repo containing <path>
 git-sync status --all      # agent state, period, notifications, then per repo:
                            #   <result> <last run, time ago> <path>, plus

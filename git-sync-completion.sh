@@ -79,13 +79,35 @@ __git_sync_values() {
   esac
 }
 
+# __git_sync_longs WORD: a typed option as long options, space separated:
+# --all stays, -avl becomes --all --verbose --list-order. Unknown letters vanish.
+__git_sync_longs() {
+  local rest c
+  case $1 in
+    --*) echo "$1"; return 0 ;;
+  esac
+  rest=${1#-}
+  while [ -n "$rest" ]; do
+    c=${rest%"${rest#?}"}
+    rest=${rest#?}
+    case $c in
+      a) printf '%s ' --all ;;
+      v) printf '%s ' --verbose ;;
+      l) printf '%s ' --list-order ;;
+      g) printf '%s ' --global ;;
+      u) printf '%s ' --unset ;;
+    esac
+  done
+  echo
+}
+
 # __git_sync_hints WORD...: WORDs are the words after "git-sync", excluding the
 # one being completed. Prints one hint per line, unfiltered:
 #   <word><TAB><description>   candidate
 #   @dirs                      complete directory paths
 #   @msg<TAB><text>            free-form value; show <text>
 __git_sync_hints() {
-  local cmd a key= npos=0 has_unset=0 st_all st_path
+  local cmd a key= npos=0 has_unset=0 st_all st_path flags
   if [ $# -eq 0 ]; then
     __git_sync_hint install "Add a repo (default: current) to the sync list"
     __git_sync_hint uninstall "Remove a repo from the sync list"
@@ -122,33 +144,35 @@ __git_sync_hints() {
       fi ;;
     status)
       # <path> and --all exclude each other; -l (--list-order) is for --all only.
-      st_all=0; st_path=0
+      st_all=0; st_path=0; flags=
       for a in "$@"; do
         case $a in
-          --all) st_all=1 ;;
-          -*) ;;
+          --) ;;
+          -?*) flags="$flags $(__git_sync_longs "$a")" ;;
           *) st_path=1 ;;
         esac
       done
+      case " $flags " in *" --all "*) st_all=1 ;; esac
       if [ "$st_all" -eq 0 ] && [ "$st_path" -eq 0 ]; then __git_sync_hint --all "Status of every listed repo"; fi
-      case " $* " in *" -v "*|*" --verbose "*) ;; *) __git_sync_hint --verbose "Full per-repo detail" ;; esac
+      case " $flags " in *" --verbose "*) ;; *) __git_sync_hint --verbose "Full per-repo detail" ;; esac
       if [ "$st_all" -eq 1 ]; then
-        case " $* " in *" -l "*|*" --list-order "*) ;; *) __git_sync_hint --list-order "Keep sync-list order" ;; esac
+        case " $flags " in *" --list-order "*) ;; *) __git_sync_hint --list-order "Keep sync-list order" ;; esac
       elif [ "$st_path" -eq 0 ]; then
         echo @dirs
       fi ;;
     config)
+      flags=
       for a in "$@"; do
         case $a in
-          --unset) has_unset=1 ;;
-          -*) ;;
+          --) ;;
+          -?*) flags="$flags $(__git_sync_longs "$a")" ;;
           *) npos=$((npos + 1)); if [ "$npos" -eq 1 ]; then key=$a; fi ;;
         esac
       done
+      case " $flags " in *" --unset "*) has_unset=1 ;; esac
       if [ "$npos" -eq 0 ]; then
-        case " $* " in *" --global "*) ;; *) __git_sync_hint --global "Global config, not this repo" ;; esac
-        case " $* " in *" --force "*) ;; *) __git_sync_hint --force "Allow unknown keys" ;; esac
-        case " $* " in *" --unset "*) ;; *) __git_sync_hint --unset "Revert key to the next level" ;; esac
+        case " $flags " in *" --global "*) ;; *) __git_sync_hint --global "Global config, not this repo" ;; esac
+        case " $flags " in *" --unset "*) ;; *) __git_sync_hint --unset "Revert key to the next level" ;; esac
         __git_sync_keys
       elif [ "$npos" -eq 1 ] && [ "$has_unset" -eq 0 ]; then
         __git_sync_values "$key"
