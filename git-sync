@@ -774,45 +774,69 @@ ff_branch_list() {
   return 0
 }
 
-# worktree_of REPO BRANCH: path of the worktree that has BRANCH checked out; rc 1 if none.
+# worktree_of REPO BRANCH [WORKTREES]: path of the worktree that has BRANCH
+# checked out; rc 1 if none. WORKTREES as for ff_being_rebased.
 worktree_of() {
   local out
-  out=$(git -C "$1" worktree list --porcelain 2>/dev/null | awk -v ref="refs/heads/$2" '
+  out=$(printf '%s\n' "${3-$(git -C "$1" worktree list --porcelain 2>/dev/null)}" | awk -v ref="refs/heads/$2" '
     /^worktree / { p = substr($0, 10) }
     $0 == "branch " ref { print p; exit }')
   [ -n "$out" ] || return 1
   printf '%s\n' "$out"
 }
 
+# wt_git_paths WORKTREE NAME...: prints "NAME<TAB>absolute git path" per NAME,
+# from one git process (a process per name made status slow).
+wt_git_paths() {
+  local w=$1 args= n out p
+  shift
+  for n in "$@"; do args="$args --git-path $n"; done
+  # Names are fixed words without spaces or globs.
+  # shellcheck disable=SC2086
+  out=$(git -C "$w" rev-parse $args 2>/dev/null) || return 1
+  while IFS= read -r p; do
+    case "$p" in /*) ;; *) p="$w/$p" ;; esac
+    printf '%s\t%s\n' "$1" "$p"
+    shift
+  done <<EOF
+$out
+EOF
+}
+
 # ff_inprogress WORKTREE: prints the name of the first in-progress operation marker.
 ff_inprogress() {
-  local w=$1 n p
-  for n in MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG rebase-merge rebase-apply; do
-    p=$(git -C "$w" rev-parse --git-path "$n" 2>/dev/null) || continue
-    case "$p" in /*) ;; *) p="$w/$p" ;; esac
+  local n p paths
+  paths=$(wt_git_paths "$1" MERGE_HEAD CHERRY_PICK_HEAD REVERT_HEAD BISECT_LOG rebase-merge rebase-apply) || return 1
+  while IFS="$(printf '\t')" read -r n p; do
     if [ -e "$p" ]; then
       printf '%s\n' "$n"
       return 0
     fi
-  done
+  done <<EOF
+$paths
+EOF
   return 1
 }
 
-# ff_being_rebased REPO BRANCH: rc 0 if any worktree is rebasing/bisecting BRANCH.
+# ff_being_rebased REPO BRANCH [WORKTREES]: rc 0 if any worktree is
+# rebasing/bisecting BRANCH. WORKTREES: `git worktree list --porcelain` output,
+# when the caller already has it.
 ff_being_rebased() {
-  local repo=$1 b=$2 w f p v wts
-  wts=$(git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+  local repo=$1 b=$2 w f p v wts paths
+  wts=${3-$(git -C "$repo" worktree list --porcelain 2>/dev/null)}
+  wts=$(printf '%s\n' "$wts" | sed -n 's/^worktree //p')
   while IFS= read -r w; do
     [ -n "$w" ] || continue
-    for f in rebase-merge/head-name rebase-apply/head-name BISECT_START; do
-      p=$(git -C "$w" rev-parse --git-path "$f" 2>/dev/null) || continue
-      case "$p" in /*) ;; *) p="$w/$p" ;; esac
+    paths=$(wt_git_paths "$w" rebase-merge/head-name rebase-apply/head-name BISECT_START) || continue
+    while IFS="$(printf '\t')" read -r f p; do
       [ -f "$p" ] || continue
       v=$(sed -n 1p "$p" 2>/dev/null)
       if [ "$v" = "refs/heads/$b" ] || { [ "$f" = BISECT_START ] && [ "$v" = "$b" ]; }; then
         return 0
       fi
-    done
+    done <<EOF2
+$paths
+EOF2
   done <<EOF
 $wts
 EOF
@@ -865,15 +889,16 @@ hazard_missing() {
 # predicates sync_ff uses once the branch is behind (ff_wt_state, ff_wt_dirty).
 # Needs no upstream.
 hazard_worktree() {
-  local repo=$1 b=$2 w st n tab
+  local repo=$1 b=$2 w st n tab wts
   tab=$(printf '\t')
-  if w=$(worktree_of "$repo" "$b"); then
+  wts=$(git -C "$repo" worktree list --porcelain 2>/dev/null)
+  if w=$(worktree_of "$repo" "$b" "$wts"); then
     if st=$(ff_wt_state "$repo" "$b" "$w" "$(cfg_get sync.ffCheckedOut "$repo")"); then
       printf '%s:%s\t%s\n' "$b" "${st%%"$tab"*}" "${st#*"$tab"}"
       return 0
     fi
   fi
-  if ff_being_rebased "$repo" "$b"; then
+  if ff_being_rebased "$repo" "$b" "$wts"; then
     printf '%s:in-progress\tbranch is being rebased/bisected\n' "$b"
   elif [ -n "${w-}" ] && n=$(ff_wt_dirty "$w"); then
     printf '%s:dirty\t%s tracked files changed in %s\n' "$b" "$n" "$w"
@@ -1158,6 +1183,12 @@ cmd___sync_one() {
   sync_one_report "$3" 1 "$2"
 }
 
+# cmd___hazards DIR N REPO: xargs worker for `status --all`: the hazards of
+# REPO (list position N) into DIR/N.
+cmd___hazards() {
+  hazards_repo "$3" > "$1/$2"
+}
+
 # ---- agent ----
 self_path() {
   local d
@@ -1363,7 +1394,7 @@ Run 'git-sync <command> --help' for its options.
 EOF
 }
 
-# help_cmd CMD: the usage block of CMD (the hidden __sync-one has none).
+# help_cmd CMD: the usage block of CMD (the hidden __sync-one and __hazards have none).
 # Synopsis lines (from "Usage:" to the blank line) are guarded against the
 # README usage block by a test.
 help_cmd() {
@@ -2129,9 +2160,21 @@ cmd_notifications() {
 # Order: blocked, error, missing, then repos with hazards other than only
 # checked-out/ahead, then the rest (list order within a group); LIST_ORDER=1 keeps plain list order.
 status_render() {
-  local verbose=$1 list_order=$2 only=${3-} repo i=0 exists mode gmode hz hkeys hdet k d sep
+  local verbose=$1 list_order=$2 only=${3-} repo i=0 exists mode gmode hzdir= hkeys hdet k d sep
   gmode=$(cfg_get sync.mode)
   sep=$(printf '\001')
+  # Hazards of every listed repo into $hzdir/<list position>, in parallel: a
+  # repo's checks are a dozen git processes, each a few ms just to start.
+  # Not for a single repo: status_local prints its own hazards section.
+  if [ -z "$only" ]; then
+    hzdir=$(mktemp -d "${TMPDIR:-/tmp}/git-sync-status.XXXXXX") || die "cannot create a temp dir"
+    STATUS_TMP=$hzdir
+    trap 'rm -rf "$STATUS_TMP"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    list_repos | awk '{ print NR; print }' | tr '\n' '\0' |
+      xargs -0 -n 2 -P "$(sysctl -n hw.ncpu)" "$(self_path)" __hazards "$hzdir"
+  fi
   set --
   for f in "$GS_STATUS_DIR"/*; do [ -f "$f" ] && set -- "$@" "$f"; done
   { if [ -n "$only" ]; then printf '%s\n' "$only"; else list_repos; fi; } | while IFS= read -r repo; do
@@ -2144,18 +2187,14 @@ status_render() {
     fi
     # Hazards as "key, key" and "key: detail" joined by \001.
     hkeys= hdet=
-    # Not for a single repo: status_local prints its own hazards section.
-    if [ "$exists" = 1 ] && [ -z "$only" ]; then
-      hz=$(hazards_repo "$repo")
+    if [ "$exists" = 1 ] && [ -n "$hzdir" ] && [ -f "$hzdir/$i" ]; then
       while IFS="$(printf '\t')" read -r k d; do
         [ -n "$k" ] || continue
         # A tab in a detail (a path) would shift the awk record's fields.
         d=$(printf %s "$d" | tr '\t' '\002')
         hkeys="$hkeys${hkeys:+, }$k"
         hdet="$hdet${hdet:+$sep}$k: $d"
-      done <<HZEOF
-$hz
-HZEOF
+      done < "$hzdir/$i"
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$exists" "${mode:-$gmode}" "$hkeys" "$hdet" "$repo"
   done | awk -v verbose="$verbose" -v list_order="$list_order" -v now="$(date +%s)" \
@@ -2561,6 +2600,7 @@ case "$cmd" in
   config) shift; cmd_config "$@" ;;
   sync) shift; cmd_sync "$@" ;;
   __sync-one) shift; cmd___sync_one "$@" ;;
+  __hazards) shift; cmd___hazards "$@" ;;
   notifications) shift; cmd_notifications "$@" ;;
   update) shift; cmd_update "$@" ;;
   *) usage_die "" "unknown command: $cmd" ;;

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `git-sync status -a` is fast again: it checks repos for hazards in parallel and starts fewer git processes per repo (v0.2.0 took seconds with a few dozen repos).
+
 ## v0.2.0 (2026-12-01)
 
 - `git-sync status` reports hazards: conditions found now, without fetching, that would stop a selected branch from being fast-forwarded once upstream moves (`missing`, `no-upstream`, `ahead`, `checked-out`, `dirty`, `in-progress`, `repo:no-branch`). They are computed live and read-only, never stored or notified. `status -a` shows a `hazards:` line per repo and sorts repos with hazards (other than `checked-out` and `ahead`) after blocked, error and missing ones; `status -av` shows their details.

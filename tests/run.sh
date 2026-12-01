@@ -1802,6 +1802,26 @@ test_hazards_all_sort_ignores_checked_out_and_ahead() {
   out=$(printf '%s\n' "$out" | grep -E '^(blocked|ok|pending)' | sed 's|.*/||' | tr '\n' ' ') &&
   assert_eq "$out" "b c d a "
 }
+# Each git process costs milliseconds to start and a repo's hazards take a dozen,
+# so status --all checks repos in parallel. A git shim on PATH makes each
+# `worktree list` wait (up to 10s) for a second one to start: they meet only if
+# two repos are checked at once.
+test_hazards_all_checked_in_parallel() {
+  make_repos a && git config --global git-sync.ffCheckedOut true && hza_clone b &&
+  gs install "$T/a" >/dev/null && gs install "$T/b" >/dev/null && mkdir "$T/shim" "$T/wl" &&
+  cat > "$T/shim/git" <<EOF &&
+#!/bin/sh
+case " \$* " in
+  *" worktree list "*)
+    : > "$T/wl/\$\$"; i=0
+    while [ \$i -lt 100 ] && [ \$(ls "$T/wl" | wc -l) -lt 2 ]; do sleep 0.1; i=\$((i + 1)); done
+    [ \$i -lt 100 ] && : > "$T/met"
+    sleep 0.2; rm -f "$T/wl/\$\$" ;;
+esac
+exec $(command -v git) "\$@"
+EOF
+  chmod +x "$T/shim/git" && PATH="$T/shim:$PATH" gs status -a >/dev/null && assert_file "$T/met"
+}
 test_hazards_help_mentions() {
   assert_contains "$("$GS" status --help)" "hazards"
 }
