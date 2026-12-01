@@ -315,6 +315,25 @@ notes (`main: skipped (checked out)`, `develop: ahead 1 (not pushed)`,
 `origin: skipped (host github.com unreachable)`), not blockers. Blockers clear
 on their own the next time the condition is gone.
 
+### Hazards
+
+A blocker is something a sync run hit. A *hazard* is a condition `git-sync
+status` finds right now, without fetching, that would stop a selected branch
+from fast-forwarding once upstream moves. Hazards are worked out live on every
+`status` (read-only and offline: no fetch, no lock, no status file written,
+`origin/HEAD` untouched), are never stored, never notified and never
+deduplicated against the last run's blockers and notes. They are reported only
+for listed repos in `fast-forward` mode whose path is a git repo (`pending`
+ones too). Branches are selected as in a sync run, except that an unset
+`origin/HEAD` is not fetched: `develop main master` is tried right away.
+
+| Hazard | Meaning |
+|---|---|
+| `<branch>:missing` | A selected branch (from `sync.branches`, or the default from `origin/HEAD`) has no local branch. Detail `no local branch`; no other hazard is reported for it. |
+| `<branch>:no-upstream` | No upstream configured (`no upstream`), or the configured upstream ref is gone (`upstream <remote>/<branch> gone`). The branch is never updated. |
+| `<branch>:ahead` | Local commits not on the upstream, diverged or not (`ahead <n>`). Skipped when there is no upstream. |
+| `repo:no-branch` | `fast-forward` mode and no branch can be selected: `no branch selected to fast-forward`. |
+
 Fetches run non-interactively (`GIT_TERMINAL_PROMPT=0`, ssh `BatchMode=yes`),
 so credential prompts fail the fetch instead of hanging. Stalled transfers
 also fail instead of hanging: ssh gets `ConnectTimeout=30` and
@@ -376,8 +395,9 @@ when Git's own thresholds say so. Git's maintenance scheduler
 ```sh
 git-sync status            # the repo containing the current directory: its path,
                            #   then mode, result, last run/success, every blocker
-                           #   with its detail, every note, and a "watched root:"
-                           #   line if it is in the sync list
+                           #   with its detail, every note, a "watched root:"
+                           #   line if it is in the sync list, and the
+                           #   hazards (see "Hazards")
 git-sync status <path>     # the same for the repo containing <path>
 git-sync status --all      # agent state, period, notifications, then per repo:
                            #   <result> <last run, time ago> <path>, plus
@@ -417,6 +437,10 @@ match wins, and always exits 0. The repo path (main worktree, full) comes first.
 | excluded | removed from a watched root, or still excluded after the root was removed | `excluded from watched root <root> (run 'git-sync install' to add it back)`; without a watched parent: `excluded (run 'git-sync install' to add it back)` |
 | pending watch install | parent directory is a watched root; not listed, not excluded | `watched (<root>), not installed yet: the next 'sync --all' installs it` |
 | not installed | none of the above | `not installed (run 'git-sync install')` |
+
+For repos in the sync list, a `hazards:` section follows the notes (and the
+`watched root:` line) when there are any, one `<key>: <detail>` per line, before
+the warnings below; it is left out for a clean repo. See [Hazards](#hazards).
 
 For the first and third states (in the sync list, pending watch install) the
 report ends with warnings when the shown status may be stale: `agent not

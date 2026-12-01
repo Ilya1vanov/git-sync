@@ -51,6 +51,10 @@ A run started by the user from a shell.
 A condition in a repo that stops git-sync from bringing it up to date and needs the user's judgment.
 _Avoid_: error, failure
 
+**Hazard**:
+A condition in a repo, found now and without fetching, that would stop git-sync from fast-forwarding a selected branch once upstream moves. Not a run result.
+_Avoid_: predicted blocker, warning
+
 **Fetch timeout**:
 The longest one fetch from one remote may run before git-sync cuts it off. A cut-off fetch is a blocker for that remote, distinct from a fetch the remote rejected.
 _Avoid_: watchdog (the mechanism, not the concept), hang

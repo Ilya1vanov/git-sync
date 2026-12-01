@@ -740,9 +740,10 @@ EOF
   return 0
 }
 
-# ff_branch_list REPO: branches to fast-forward, one per line.
+# ff_branch_list REPO [ro]: branches to fast-forward, one per line. With "ro"
+# (status): read-only and offline, so origin/HEAD is never set from the remote.
 ff_branch_list() {
-  local repo=$1 cfg b head
+  local repo=$1 ro=${2-} cfg b head
   cfg=$(cfg_get sync.branches "$repo")
   if [ -n "$cfg" ]; then
     set -f
@@ -751,7 +752,7 @@ ff_branch_list() {
     return 0
   fi
   head=$(git -C "$repo" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)
-  if [ -z "$head" ] && git -C "$repo" remote 2>/dev/null | grep -qx origin; then
+  if [ -z "$head" ] && [ -z "$ro" ] && git -C "$repo" remote 2>/dev/null | grep -qx origin; then
     case " $SYNC_FAILED_REMOTES " in
       *" origin "*) ;;
       *)
@@ -816,6 +817,76 @@ ff_being_rebased() {
 $wts
 EOF
   return 1
+}
+
+# ---- hazards (live, read-only; used by status) ----
+# Every hazard_* function prints "key<TAB>detail" lines. A new kind is a new
+# hazard_<kind> function called from hazards_branch (per selected branch) or
+# hazards_repo (per repo); the display needs no change.
+
+# hazard_missing REPO BRANCH: rc 0 (and a line) if BRANCH has no local branch.
+hazard_missing() {
+  git -C "$1" show-ref --verify -q "refs/heads/$2" && return 1
+  printf '%s:missing\tno local branch\n' "$2"
+}
+
+# hazard_upstream REPO BRANCH: rc 0 (and a line) if BRANCH has no usable upstream.
+hazard_upstream() {
+  local repo=$1 b=$2 remote merge
+  merge=$(git -C "$repo" config "branch.$b.merge" 2>/dev/null)
+  if [ -z "$merge" ]; then
+    printf '%s:no-upstream\tno upstream\n' "$b"
+    return 0
+  fi
+  git -C "$repo" rev-parse -q --verify "$b@{upstream}" >/dev/null 2>&1 && return 1
+  remote=$(git -C "$repo" config "branch.$b.remote" 2>/dev/null)
+  printf '%s:no-upstream\tupstream %s/%s gone\n' "$b" "$remote" "${merge#refs/heads/}"
+}
+
+# hazard_ahead REPO BRANCH: local commits not reachable from the upstream.
+hazard_ahead() {
+  local n
+  n=$(git -C "$1" rev-list --count "$2@{upstream}..refs/heads/$2" 2>/dev/null) || return 0
+  [ "$n" = 0 ] || printf '%s:ahead\tahead %s\n' "$2" "$n"
+}
+
+# hazards_branch REPO BRANCH: the hazards of one selected branch.
+hazards_branch() {
+  hazard_missing "$1" "$2" && return 0
+  hazard_upstream "$1" "$2" && return 0
+  hazard_ahead "$1" "$2"
+}
+
+# hazards_repo REPO: the hazards of a repo that exists as a git repo in
+# fast-forward mode (none otherwise); never fetches, locks or writes.
+hazards_repo() {
+  local repo=$1 branches b
+  [ -d "$repo" ] && is_repo "$repo" || return 0
+  [ "$(cfg_get sync.mode "$repo")" = fast-forward ] || return 0
+  branches=$(ff_branch_list "$repo" ro)
+  if [ -z "$branches" ]; then
+    printf 'repo:no-branch\tno branch selected to fast-forward\n'
+    return 0
+  fi
+  while IFS= read -r b; do
+    [ -n "$b" ] || continue
+    hazards_branch "$repo" "$b"
+  done <<EOF
+$branches
+EOF
+}
+
+# hazards_print REPO: the "hazards:" section of the local report; nothing if none.
+hazards_print() {
+  local out k d
+  out=$(hazards_repo "$1")
+  [ -n "$out" ] || return 0
+  echo "hazards:"
+  while IFS="$(printf '\t')" read -r k d; do
+    printf '    %s: %s\n' "$k" "$d"
+  done <<EOF
+$out
+EOF
 }
 
 # sync_ff REPO: fast-forward configured/default branches (spec "Sync algorithm" step 2).
@@ -1282,7 +1353,8 @@ Usage: git-sync status [<path>]
        git-sync status --all [--verbose] [--list-order]
 
 Show the sync status of a repo (default: the current one), or the agent state
-and the sync status of all repos.
+and the sync status of all repos. The report of one repo includes hazards:
+things that would stop the next fast-forward.
 
 Options:
   -a, --all        All repos and the agent state
@@ -2183,6 +2255,7 @@ status_local() {
   if repo_listed "$repo"; then
     status_render 1 0 "$repo"
     if root_watched "$root"; then echo "  watched root:  $root"; fi
+    hazards_print "$repo"
     status_warnings
     return 0
   fi

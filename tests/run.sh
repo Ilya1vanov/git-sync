@@ -1666,6 +1666,84 @@ test_status_local_exit_zero_and_home_not_created() {
   out=$(gs status) && assert_contains "$out" "not installed" &&
   assert_no_file "$GIT_SYNC_HOME" && gs status --all >/dev/null && assert_no_file "$GIT_SYNC_HOME"
 }
+# --- hazards (local report) ---
+# hz_setup [name]: installed fast-forward repo; cwd inside it.
+hz_setup() { make_repos "$@" && gs install "$WORK" >/dev/null && cd "$WORK"; }
+test_hazards_clean_has_no_section() {
+  hz_setup "sp ace: x" && out=$(gs status) && assert_not_contains "$out" "hazards"
+}
+test_hazards_missing_from_config_and_origin_head() {
+  hz_setup && git config git-sync.branches "main nope" && out=$(gs status) &&
+  assert_contains "$out" "hazards:
+    nope:missing: no local branch" &&
+  git config --unset git-sync.branches && git checkout -q develop && git branch -q -D main &&
+  out=$(gs status) && assert_contains "$out" "    main:missing: no local branch" &&
+  assert_not_contains "$out" "main:no-upstream" && assert_not_contains "$out" "main:ahead"
+}
+test_hazards_no_upstream_unset_and_gone() {
+  hz_setup "w: 1" && git config git-sync.branches "develop" && git branch -q --unset-upstream develop &&
+  out=$(gs status) && assert_contains "$out" "    develop:no-upstream: no upstream" &&
+  git branch -q -u origin/develop develop && assert_not_contains "$(gs status)" "hazards" &&
+  git -C "$T/remote.git" branch -q -D develop && git fetch -q -p &&
+  out=$(gs status) && assert_contains "$out" "    develop:no-upstream: upstream origin/develop gone" &&
+  git branch -q -u origin/main develop && out=$(gs status) && assert_not_contains "$out" "no-upstream"
+}
+test_hazards_ahead_and_diverged() {
+  hz_setup && git config git-sync.branches "develop" &&
+  git checkout -q develop && git commit -q --allow-empty -m l1 && git commit -q --allow-empty -m l2 &&
+  out=$(gs status) && assert_contains "$out" "    develop:ahead: ahead 2" &&
+  push_commit develop && git fetch -q && out=$(gs status) &&
+  assert_contains "$out" "    develop:ahead: ahead 2" &&
+  git reset -q --hard origin/develop && assert_not_contains "$(gs status)" "hazards"
+}
+test_hazards_repo_no_branch() {
+  hz_setup && git remote set-head origin -d >/dev/null && git checkout -q -b other &&
+  git branch -q -D main develop && out=$(gs status) &&
+  assert_contains "$out" "    repo:no-branch: no branch selected to fast-forward"
+}
+test_hazards_other_modes_none() {
+  hz_setup && git checkout -q develop && git branch -q -D main &&
+  assert_contains "$(gs status)" "main:missing" &&
+  git config git-sync.mode maintain-only && assert_not_contains "$(gs status)" "hazards" &&
+  git config git-sync.mode maintain-and-fetch && assert_not_contains "$(gs status)" "hazards"
+}
+test_hazards_missing_repo_none() {
+  make_repos && gs install "$WORK" >/dev/null && git -C "$WORK" config git-sync.branches nope &&
+  mv "$WORK" "$T/moved" && cd "$T" && out=$(gs status --all -v) &&
+  assert_contains "$out" "result:        missing" && assert_not_contains "$out" "hazards"
+}
+test_hazards_not_listed_none() {
+  make_repos && git -C "$WORK" config git-sync.branches nope && cd "$WORK" &&
+  assert_not_contains "$(gs status)" "hazards"
+}
+test_hazards_pending_path_arg_and_read_only() {
+  make_repos "w: 1" && gs install "$WORK" >/dev/null && mkdir "$WORK/sub" &&
+  git -C "$WORK" remote set-head origin -d >/dev/null && git -C "$WORK" checkout -q develop &&
+  git -C "$WORK" branch -q -D main && git -C "$WORK" config git-sync.branches "nope" &&
+  mv "$T/remote.git" "$T/remote.moved" && cd "$T" &&
+  out=$(gs status "$WORK/sub") && rc=$? && assert_eq "$rc" 0 &&
+  assert_contains "$out" "  result:        never" &&
+  assert_contains "$out" "    nope:missing: no local branch" &&
+  git -C "$WORK" config --unset git-sync.branches &&
+  gs status "$WORK" >/dev/null && assert_eq "$(find "$GIT_SYNC_HOME/status" -type f | wc -l | tr -d ' ')" 0 &&
+  assert_eq "$(git -C "$WORK" symbolic-ref -q refs/remotes/origin/HEAD || echo unset)" unset &&
+  assert_not_contains "$(gs status "$WORK")" "hazards"
+}
+test_hazards_next_to_blocker_and_note_before_warnings() {
+  hz_setup && git remote add dead "$T/nope.git" && git config git-sync.branches "main develop" &&
+  git checkout -q develop && git commit -q --allow-empty -m l1 && push_commit main && quiet "$GS" sync --all &&
+  out=$(gs status) && assert_contains "$out" "  blocker:       fetch-failed:dead" &&
+  assert_contains "$out" "  note:          develop: ahead 1 (not pushed)" &&
+  assert_contains "$out" "    develop:ahead: ahead 1" &&
+  git push -q origin develop && out=$(gs status) && assert_not_contains "$out" "develop:ahead" &&
+  assert_contains "$out" "  blocker:       fetch-failed:dead" &&
+  git config git-sync.branches nope && out=$(gs status) &&
+  assert_eq "$(printf '%s\n' "$out" | tail -n 2)" "    nope:missing: no local branch
+agent not loaded"
+}
+test_hazards_help_mentions() {
+  assert_contains "$("$GS" status --help)" "hazards"
+}
 test_status_local_states_full_paths_with_spaces_and_colons() {
   make_repos && touch "$T/loaded" && R="$T/ro ot: a" && mkdir "$R" && gs install -rw "$R" >/dev/null &&
   git clone -q "$T/remote.git" "$R/pend: 1" && git clone -q "$T/remote.git" "$R/exc: 2" &&
