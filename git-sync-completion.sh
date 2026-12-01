@@ -21,56 +21,55 @@ __git_sync_roots() {
     while IFS= read -r r; do __git_sync_hint "$r" "watched root"; done
 }
 
-# __git_sync_install_args WORD...: hints for the words after "install". Typed
-# short flags and clusters (-r, -w, -rw) count as their long forms.
-__git_sync_install_args() {
-  local a root=0 watch=0 dir=0 dd=0
+# __git_sync_scan_dir_flags WORD...: scans the words typed after "install" or
+# "uninstall". Sets __gs_root and __gs_watch (1 if given) and __gs_dir (1 if a
+# <dir>/<target> was typed). Typed short flags and clusters (-r, -w, -rw) count
+# as their long forms.
+__git_sync_scan_dir_flags() {
+  local a dd=0
+  __gs_root=0 __gs_watch=0 __gs_dir=0
   for a in "$@"; do
-    if [ "$dd" -eq 1 ]; then dir=1; continue; fi
+    if [ "$dd" -eq 1 ]; then __gs_dir=1; continue; fi
     case $a in
       --) dd=1 ;;
-      --root) root=1 ;;
-      --watch) watch=1 ;;
+      --root) __gs_root=1 ;;
+      --watch) __gs_watch=1 ;;
       --*) ;;
-      -*) case $a in *r*) root=1 ;; esac; case $a in *w*) watch=1 ;; esac ;;
-      *) dir=1 ;;
+      -*) case $a in *r*) __gs_root=1 ;; esac; case $a in *w*) __gs_watch=1 ;; esac ;;
+      *) __gs_dir=1 ;;
     esac
   done
-  if [ "$root" -eq 0 ] && [ "$watch" -eq 0 ]; then
-    [ "$dir" -eq 0 ] || return 0
-    __git_sync_hint --root "Install every repo directly inside <dir> now"
-    __git_sync_hint --watch "Watch <dir>: its repos are installed at every sync --all"
+}
+
+# __git_sync_install_args WORD...: hints for the words after "install".
+__git_sync_install_args() {
+  local root_hint="Install every repo directly inside <dir> now"
+  local watch_hint="Watch <dir>: its repos are installed at every sync --all"
+  __git_sync_scan_dir_flags "$@"
+  if [ "$__gs_root" -eq 0 ] && [ "$__gs_watch" -eq 0 ]; then
+    [ "$__gs_dir" -eq 0 ] || return 0
+    __git_sync_hint --root "$root_hint"
+    __git_sync_hint --watch "$watch_hint"
     echo @dirs
     return 0
   fi
-  if [ "$root" -eq 0 ]; then __git_sync_hint --root "Install every repo directly inside <dir> now"; fi
-  if [ "$watch" -eq 0 ]; then __git_sync_hint --watch "Watch <dir>: its repos are installed at every sync --all"; fi
-  if [ "$dir" -eq 0 ]; then echo @dirs; fi
+  if [ "$__gs_root" -eq 0 ]; then __git_sync_hint --root "$root_hint"; fi
+  if [ "$__gs_watch" -eq 0 ]; then __git_sync_hint --watch "$watch_hint"; fi
+  if [ "$__gs_dir" -eq 0 ]; then echo @dirs; fi
 }
 
-# __git_sync_uninstall_args WORD...: hints for the words after "uninstall".
-# Typed short flags and clusters count as their long forms. A repo only when
-# no flag or directory is given; watched roots for -w without -r, else a directory.
+# __git_sync_uninstall_args WORD...: hints for the words after "uninstall". A
+# repo only when no flag or directory is given; watched roots for -w without
+# -r, else a directory.
 __git_sync_uninstall_args() {
-  local a root=0 watch=0 dir=0 dd=0
-  for a in "$@"; do
-    if [ "$dd" -eq 1 ]; then dir=1; continue; fi
-    case $a in
-      --) dd=1 ;;
-      --root) root=1 ;;
-      --watch) watch=1 ;;
-      --*) ;;
-      -*) case $a in *r*) root=1 ;; esac; case $a in *w*) watch=1 ;; esac ;;
-      *) dir=1 ;;
-    esac
-  done
-  if [ "$dir" -eq 1 ] && [ "$root" -eq 0 ] && [ "$watch" -eq 0 ]; then return 0; fi
-  if [ "$root" -eq 0 ]; then __git_sync_hint --root "Uninstall every listed repo directly inside <dir>"; fi
-  if [ "$watch" -eq 0 ]; then __git_sync_hint --watch "Stop watching <dir>, keeping its repos"; fi
-  [ "$dir" -eq 0 ] || return 0
-  if [ "$root" -eq 0 ] && [ "$watch" -eq 0 ]; then
+  __git_sync_scan_dir_flags "$@"
+  if [ "$__gs_dir" -eq 1 ] && [ "$__gs_root" -eq 0 ] && [ "$__gs_watch" -eq 0 ]; then return 0; fi
+  if [ "$__gs_root" -eq 0 ]; then __git_sync_hint --root "Uninstall every listed repo directly inside <dir>"; fi
+  if [ "$__gs_watch" -eq 0 ]; then __git_sync_hint --watch "Stop watching <dir>, keeping its repos"; fi
+  [ "$__gs_dir" -eq 0 ] || return 0
+  if [ "$__gs_root" -eq 0 ] && [ "$__gs_watch" -eq 0 ]; then
     __git_sync_repos
-  elif [ "$root" -eq 0 ]; then
+  elif [ "$__gs_root" -eq 0 ]; then
     __git_sync_roots
   else
     echo @dirs
@@ -149,7 +148,7 @@ __git_sync_hints() {
     __git_sync_hint uninstall "Remove a repo from the sync list"
     __git_sync_hint list "List synced repos"
     __git_sync_hint status "Show sync status of this repo, or all with --all"
-    __git_sync_hint start "Install and load the launchd agent"
+    __git_sync_hint start "Load the launchd agent"
     __git_sync_hint stop "Unload and remove the launchd agent"
     __git_sync_hint config "Show or change configuration"
     __git_sync_hint sync "Sync the current (or given) repo, or all listed repos"

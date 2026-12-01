@@ -2398,7 +2398,7 @@ test_bash_complete_words() {
   out=$(bash_complete git-sync st) &&
   assert_eq "$(echo "$out" | wc -l | tr -d ' ')" 3 &&
   assert_contains "$out" "status  -- Show sync status of this repo, or all with --all" &&
-  assert_contains "$out" "start   -- Install and load the launchd agent" &&
+  assert_contains "$out" "start   -- Load the launchd agent" &&
   assert_eq "$(bash_complete git-sync sy)" "sync" &&
   assert_eq "$(bash_complete git-sync config sync.mode fa)" "fast-forward" &&
   assert_eq "$(bash_complete git-sync status --all -v --l)" "--list-order" &&
