@@ -1415,7 +1415,8 @@ Options:
   -a, --all        All repos and the agent state
   -v, --verbose    With --all: more detail per repo, including hazards
   -l, --list-order With --all: list repos in sync-list order (default: repos
-                   with hazards come before the rest)
+                   with hazards other than checked-out and ahead come before
+                   the rest)
   -h, --help       Show this help
 EOF
     ;;
@@ -2125,8 +2126,8 @@ cmd_notifications() {
 # columns, then blocker keys if any, else notes if any. Verbose: every field.
 # Hazards (live, see hazards_repo) add a "hazards:" keys line after the
 # blocker/note line (verbose: a section with details).
-# Order: blocked, error, missing, then repos with hazards, then the rest (list
-# order within a group); LIST_ORDER=1 keeps plain list order.
+# Order: blocked, error, missing, then repos with hazards other than only
+# checked-out/ahead, then the rest (list order within a group); LIST_ORDER=1 keeps plain list order.
 status_render() {
   local verbose=$1 list_order=$2 only=${3-} repo i=0 exists mode gmode hz hkeys hdet k d sep
   gmode=$(cfg_get sync.mode)
@@ -2188,6 +2189,16 @@ function iso2epoch(s,   y, m, d, era, yoe, mp, doy, doe, e, off) {
   off = substr(s, 21, 2) * 3600 + substr(s, 23, 2) * 60
   return substr(s, 20, 1) == "+" ? e - off : e + off
 }
+# checked-out and ahead are shown but do not move a repo into the hazard group.
+function sorts_hazard(keys,   cnt, parts, q, kind) {
+  cnt = split(keys, parts, ", ")
+  for (q = 1; q <= cnt; q++) {
+    if (parts[q] == "") continue
+    kind = parts[q]; sub(/^[^:]*:/, "", kind)
+    if (kind != "checked-out" && kind != "ahead") return 1
+  }
+  return 0
+}
 function ago(s,   e, secs, n, unit) {
   if (s == "") return "never"
   e = iso2epoch(s)
@@ -2221,7 +2232,7 @@ END {
       repo = rp[j]
       # A watch install writes a status file before the first sync: no result yet.
       res = !ex[j] ? "missing" : ((repo, "result") in S ? S[repo, "result"] : "pending")
-      rank = list_order ? 0 : (res == "blocked" ? 0 : res == "error" ? 1 : res == "missing" ? 2 : hk[j] != "" ? 3 : 4)
+      rank = list_order ? 0 : (res == "blocked" ? 0 : res == "error" ? 1 : res == "missing" ? 2 : sorts_hazard(hk[j]) ? 3 : 4)
       if (rank != r) continue
       shown = repo
       if (index(repo, home "/") == 1) shown = "~" substr(repo, length(home) + 1)

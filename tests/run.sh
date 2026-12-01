@@ -1788,10 +1788,21 @@ test_hazards_all_sort_order_and_list_order() {
   git -C "$T/d" remote add dead "$T/nope.git" &&
   gs install "$T/a" >/dev/null && gs install "$T/b" >/dev/null && gs install "$T/d" >/dev/null && quiet "$GS" sync --all &&
   gs install "$T/c" >/dev/null && gs install "$T/e" >/dev/null && hza_ahead b && hza_ahead c &&
+  git -C "$T/b" config git-sync.branches "develop nope" && git -C "$T/c" config git-sync.branches "develop nope" &&
   out=$(gs status -a | grep -E '^(blocked|ok|pending)' | sed 's|.*/||' | tr '\n' ' ') &&
   assert_eq "$out" "d b c a e " &&
   out=$(gs status -al | grep -E '^(blocked|ok|pending)' | sed 's|.*/||' | tr '\n' ' ') &&
   assert_eq "$out" "a b d c e "
+}
+test_hazards_all_sort_ignores_checked_out_and_ahead() {
+  make_repos a && git clone -q "$T/remote.git" "$T/b" && git clone -q "$T/remote.git" "$T/c" && git clone -q "$T/remote.git" "$T/d" &&
+  git -C "$T/b" branch -q --unset-upstream && git -C "$T/c" config git-sync.ffCheckedOut true &&
+  git -C "$T/c" commit -q --allow-empty -m l1 &&
+  gs install "$T/b" >/dev/null && gs install "$T/c" >/dev/null && gs install "$T/d" >/dev/null && gs install "$T/a" >/dev/null &&
+  out=$(gs status -a) &&
+  assert_contains "$out" "hazards: main:checked-out" && assert_contains "$out" "hazards: main:ahead" && assert_contains "$out" "main:no-upstream" &&
+  out=$(printf '%s\n' "$out" | grep -E '^(blocked|ok|pending)' | sed 's|.*/||' | tr '\n' ' ') &&
+  assert_eq "$out" "b c d a "
 }
 test_hazards_help_mentions() {
   assert_contains "$("$GS" status --help)" "hazards"

@@ -332,14 +332,20 @@ from fast-forwarding once upstream moves. Hazards are worked out live on every
 deduplicated against the last run's blockers and notes. They are reported only
 for listed repos in `fast-forward` mode whose path is a git repo (`pending`
 ones too). Branches are selected as in a sync run, except that an unset
-`origin/HEAD` is not fetched: `develop main master` is tried right away.
+`origin/HEAD` is not fetched: `develop main master` is tried right away. So
+while `origin/HEAD` is unset, status judges that fallback, and a hazard such as
+`repo:no-branch` may disappear after the first sync sets `origin/HEAD`.
+
+`checked-out` and `ahead` are shown everywhere but do not count for the
+`status --all` sort: a repo whose only hazards are those sorts with the clean
+repos.
 
 | Hazard | Meaning |
 |---|---|
 | `<branch>:missing` | A selected branch (from `sync.branches`, or the default from `origin/HEAD`) has no local branch. Detail `no local branch`; no other hazard is reported for it. |
 | `<branch>:checked-out` | A selected branch is checked out in some worktree while `sync.ffCheckedOut=false`: `checked out in <worktree>`. The branch is skipped on every run. |
 | `<branch>:dirty` | Checked out with `sync.ffCheckedOut=true` and modified tracked files in that worktree (untracked files are ignored): `<n> tracked files changed in <worktree>`. |
-| `<branch>:in-progress` | Checked out with `sync.ffCheckedOut=true` and that worktree is mid merge/rebase/cherry-pick/revert/bisect (`<marker> in <worktree>`); or, checked out or not, the branch is being rebased/bisected in any worktree (`branch is being rebased/bisected`). With `sync.ffCheckedOut=false` only `checked-out` is reported. |
+| `<branch>:in-progress` | Checked out with `sync.ffCheckedOut=true` and that worktree is mid merge/rebase/cherry-pick/revert/bisect (`<marker> in <worktree>`); or, checked out or not, the branch is being rebased/bisected in any worktree (`branch is being rebased/bisected`). For a checked-out branch with `sync.ffCheckedOut=false` only `checked-out` is reported (a branch being rebased/bisected is still reported as `in-progress`). |
 | `<branch>:no-upstream` | No upstream configured (`no upstream`), or the configured upstream ref is gone (`upstream <remote>/<branch> gone`). The branch is never updated. |
 | `<branch>:ahead` | Local commits not on the upstream, diverged or not (`ahead <n>`). Skipped when there is no upstream. |
 | `repo:no-branch` | `fast-forward` mode and no branch can be selected: `no branch selected to fast-forward`. |
@@ -410,8 +416,9 @@ git-sync status --all -v   # full per-repo detail: mode, last run/success,
                            #   every blocker with its detail, every note, and
                            #   the hazards with their details
 git-sync status --all -l   # keep sync-list order (default: blocked, error,
-                           #   missing, then repos with hazards, then the
-                           #   rest; combines with -v)
+                           #   missing, then repos with hazards other than
+                           #   only checked-out/ahead, then the rest;
+                           #   combines with -v)
 git-sync list              # one line per repo: path, mode, last result, then
                            #   "Watched roots:" and "Excluded:" sections if any
 git-sync list -w           # only the watched roots, one path per line
