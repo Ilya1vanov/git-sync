@@ -1731,7 +1731,7 @@ ncalls() { cat "$T/notify.calls" 2>/dev/null; }
 
 test_notifications_command() {
   assert_eq "$(gs notifications)" disabled &&
-  gs notifications enable >/dev/null && assert_eq "$(gs notifications)" "enabled (blocked)" &&
+  gs notifications enable >/dev/null && assert_eq "$(gs notifications)" "enabled (blocked update)" &&
   gs config --global notify.events "finished blocked" && assert_eq "$(gs notifications)" "enabled (finished blocked)" &&
   { gs config --global notify.events "start finished" 2>/dev/null; [ $? -ne 0 ]; } &&
   gs notifications disable >/dev/null && assert_eq "$(gs notifications)" disabled &&
@@ -2221,7 +2221,7 @@ test_hints_config() {
   assert_eq "$(hints config sync.ffCheckedOut | cut -f1 | tr '\n' ' ')" "true false " &&
   assert_contains "$out" "$(printf 'sync.disableOfflineCheck\t')" &&
   assert_eq "$(hints config --global sync.disableOfflineCheck | cut -f1 | tr '\n' ' ')" "true false " &&
-  assert_eq "$(hints config notify.events | cut -f1 | tr '\n' ' ')" "blocked finished " &&
+  assert_eq "$(hints config notify.events | cut -f1 | tr '\n' ' ')" "blocked finished update " &&
   assert_eq "$(hints config sync.period)" "$(printf '@msg\tnumber with optional s/m/h, at least 60s (e.g. 20m)')" &&
   assert_contains "$out" "$(printf 'sync.fetchTimeout\t')" &&
   assert_eq "$(hints config --global sync.fetchTimeout)" "$(printf '@msg\tnumber with optional s/m/h, 30s to 1h (e.g. 5m)')" &&
@@ -2560,6 +2560,38 @@ test_update_check_is_global_only() {
 test_update_check_completion_offers_key() {
   assert_contains "$(hints config)" "update.check" &&
   assert_contains "$(hints config update.check)" "false"
+}
+# unotify_setup VERSION...: update check setup with notifications on for `update`.
+unotify_setup() {
+  ucheck_setup "$@" && gs notifications enable >/dev/null &&
+  gs config --global notify.events "blocked update"
+}
+test_update_notify_default_events_and_validation() {
+  assert_eq "$(gs config notify.events)" "blocked update" &&
+  gs config --global notify.events "update finished" &&
+  { gs config --global notify.events "update nope" 2>/dev/null; [ $? -ne 0 ]; }
+}
+test_update_notify_once_per_release() {
+  unotify_setup 0.2.0 && upd sync --all --job >/dev/null &&
+  assert_eq "$(ncalls)" "git-sync|git-sync 0.2.0 is available. Run 'git-sync update'." &&
+  assert_eq "$(ustate notified)" 0.2.0 &&
+  age_check && upd sync --all --job >/dev/null &&
+  assert_eq "$(ncalls | wc -l | tr -d ' ')" 1 &&
+  add_release 0.3.0 && age_check && upd sync --all --job >/dev/null &&
+  assert_eq "$(ncalls | wc -l | tr -d ' ')" 2 &&
+  assert_contains "$(ncalls | tail -n 1)" "git-sync 0.3.0 is available" &&
+  assert_eq "$(ustate notified)" 0.3.0
+}
+test_update_notify_not_when_disabled_or_not_wanted() {
+  ucheck_setup 0.2.0 && gs config --global notify.events "blocked update" &&
+  upd sync --all --job >/dev/null && assert_eq "$(ncalls)" "" &&
+  gs notifications enable >/dev/null && gs config --global notify.events "blocked finished" &&
+  age_check && upd sync --all --job >/dev/null &&
+  assert_not_contains "$(ncalls)" "is available"
+}
+test_update_notify_not_in_manual_runs() {
+  unotify_setup 0.2.0 && upd sync --all >/dev/null &&
+  assert_eq "$(ncalls)" "" && assert_eq "$(ustate notified)" ""
 }
 test_status_shows_update_available_from_cache_only() {
   ucheck_setup 0.2.0 && assert_not_contains "$(upd status --all)" "Update available" &&

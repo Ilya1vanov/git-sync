@@ -60,7 +60,7 @@ cfg_default() {
     sync.disableOfflineCheck) echo false ;;
     log.maxSize) echo 3M ;;
     notify.enabled) echo false ;;
-    notify.events) echo blocked ;;
+    notify.events) echo blocked update ;;
     update.check) echo true ;;
     *) return 1 ;;
   esac
@@ -212,8 +212,8 @@ validate_value() {
       set -f
       for w in $v; do
         case "$w" in
-          finished|blocked) ;;
-          *) echo "git-sync: invalid notify event: $w (allowed: finished blocked)" >&2; set +f; return 1 ;;
+          finished|blocked|update) ;;
+          *) echo "git-sync: invalid notify event: $w (allowed: finished blocked update)" >&2; set +f; return 1 ;;
         esac
       done
       set +f ;;
@@ -2270,10 +2270,23 @@ update_check() {
     done
     git config -f "$GS_STATE" update.latest "$latest" 2>/dev/null
     log_msg INFO "update check: latest release $latest"
+    update_notify
   else
     log_msg INFO "update check failed: $REL_ERR"
   fi
   rm -rf "$tmp"
+}
+
+# update_notify: one notification per new release (state: update.notified), when
+# the cached latest is newer than the running version and `update` is wanted.
+update_notify() {
+  local latest
+  notify_wanted update || return 0
+  latest=$(update_available) || return 0
+  [ "$(git config -f "$GS_STATE" update.notified 2>/dev/null)" != "$latest" ] || return 0
+  notify "git-sync" "git-sync $latest is available. Run 'git-sync update'."
+  git config -f "$GS_STATE" update.notified "$latest" 2>/dev/null
+  return 0
 }
 
 # update_available: prints the cached latest release if newer than the running one.

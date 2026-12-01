@@ -105,7 +105,8 @@ __git_sync_values() {
       __git_sync_hint false "Disable" ;;
     notify.events)
       __git_sync_hint blocked "A repo gained a new blocker"
-      __git_sync_hint finished "Run summary counts" ;;
+      __git_sync_hint finished "Run summary counts"
+      __git_sync_hint update "A newer release is available" ;;
     sync.period) __git_sync_hint @msg "number with optional s/m/h, at least 60s (e.g. 20m)" ;;
     sync.fetchTimeout) __git_sync_hint @msg "number with optional s/m/h, 30s to 1h (e.g. 5m)" ;;
     sync.branches) __git_sync_hint @msg "space-separated branch names" ;;

@@ -154,7 +154,7 @@ Resolution order: per-repo value, then global value, then default. Inspect with
 | `sync.disableOfflineCheck` | no | `false` | `true`, `false` (`true`: never skip a run as offline) |
 | `log.maxSize` | no | `3M` | number with optional `K`/`M`/`G`, bytes if no unit |
 | `notify.enabled` | no | `false` | `true`, `false` |
-| `notify.events` | no | `blocked` | non-empty subset of `finished blocked` |
+| `notify.events` | no | `blocked update` | non-empty subset of `finished blocked update` |
 | `update.check` | no | `true` | `true`, `false` (`false`: job runs never look up the latest release) |
 | `sync.root` | no | unset | read-only: watched roots (managed by `install -w`/`uninstall -w`) |
 | `sync.exclude` | no | unset | read-only: excluded repos (managed by `uninstall`/`install`) |
@@ -468,7 +468,9 @@ git-sync config --global notify.events "blocked finished"
 git-sync notifications            # show current state
 ```
 
-Events: `finished` (counts of ok/blocked/failed), `blocked` (a repo gained a
+Events: `finished` (counts of ok/blocked/failed), `update` (the daily update
+check found a release newer than the running one; sent once per release, as its
+own notification `git-sync A.B.C is available. Run 'git-sync update'.`), `blocked` (a repo gained a
 blocker it did not have in its previous run). For this, a host skip of
 `<remote>` in the previous run counts as `fetch-failed:<remote>`: during an
 outage spanning several runs, whichever repo hits the unreachable host first
