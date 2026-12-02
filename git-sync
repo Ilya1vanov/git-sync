@@ -1271,9 +1271,10 @@ cmd___sync_one() {
 }
 
 # cmd___hazards DIR N REPO: xargs worker for `status --all`: the hazards of
-# REPO (list position N) into DIR/N.
+# REPO (list position N) into DIR/N, published by an atomic rename: DIR/N
+# exists only once the checks are done (DIR/N.tmp is the work file).
 cmd___hazards() {
-  hazards_repo "$3" > "$1/$2"
+  hazards_repo "$3" > "$1/$2.tmp" && mv "$1/$2.tmp" "$1/$2"
 }
 
 # ---- agent ----

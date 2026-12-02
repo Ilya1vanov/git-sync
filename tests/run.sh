@@ -1791,6 +1791,15 @@ test_status_output() {
   assert_contains "$out" "  result:        blocked" && assert_contains "$out" "  blocker:       fetch-failed:dead" &&
   assert_contains "$out" "  note:          main: skipped (checked out)" && assert_contains "$out" "  last run:"
 }
+test_status_all_hazard_result_appears_only_when_done() {
+  make_repos && gs install "$WORK" >/dev/null || return 1
+  real=$(command -v git) && mkdir "$T/hz" "$T/gitbin" &&
+  { echo '#!/bin/sh'
+    echo "[ -e \"$T/hz/1\" ] && echo visible >> \"$T/early\""
+    echo "exec \"$real\" \"\$@\""; } > "$T/gitbin/git" && chmod +x "$T/gitbin/git" &&
+  PATH="$T/gitbin:$PATH" gs __hazards "$T/hz" 1 "$WORK" &&
+  assert_no_file "$T/early" && assert_file "$T/hz/1" && assert_eq "$(ls "$T/hz")" 1
+}
 test_status_compact() {
   make_repos && gs install "$WORK" >/dev/null &&
   git clone -q "$T/remote.git" "$T/other" && gs install "$T/other" >/dev/null &&
