@@ -1,6 +1,15 @@
 #!/bin/sh
 # Test runner for git-sync. Usage: tests/run.sh [test_name ...]
 set -u
+# The runner's own shell (GS_TEST_RUNNER): bash in POSIX mode where present.
+# The interrupt tests send a terminal-like INT to a job started under `set -m`;
+# dash gives that job its own group only with a terminal, and then parallel
+# tests race for it. git-sync itself still runs under /bin/sh (or GS_TEST_SH).
+if [ -z "${GS_TEST_RUNNER:-}" ]; then
+  if command -v bash >/dev/null; then GS_TEST_RUNNER="bash --posix"; else GS_TEST_RUNNER=sh; fi
+  export GS_TEST_RUNNER
+  exec $GS_TEST_RUNNER "$0" "$@"
+fi
 ROOT=$(cd -P "$(dirname "$0")/.." && pwd)
 . "$ROOT/tests/helpers.sh" || exit 1
 
@@ -273,6 +282,8 @@ test_install_sh_agent_not_loaded_not_started() {
   assert_no_file "$GIT_SYNC_AGENTS_DIR/com.git-sync.agent.plist"
 }
 test_install_sh_reloads_loaded_agent() {
+  # the macOS path reads the old copy from the plist with plutil
+  command -v plutil >/dev/null || { echo "    (skipped: no plutil)" >&2; return 0; }
   make_archive && p="$GIT_SYNC_AGENTS_DIR/com.git-sync.agent.plist" &&
   oneliner >/dev/null && "$T/b in/git-sync" start >/dev/null &&
   out=$(oneliner) &&
@@ -1806,9 +1817,9 @@ test_status_compact() {
 test_status_time_ago() {
   make_repos && gs install "$WORK" >/dev/null && quiet "$GS" sync --all &&
   sf=$(sf_of "$WORK") &&
-  for spec in "-30S|< 1m ago" "-1M|1 minute ago" "-5M|5 minutes ago" "-1H|1 hour ago" \
-              "-23H|23 hours ago" "-1d|1 day ago" "-40d|40 days ago"; do
-    git config -f "$sf" status.lastRun "$(date -v"${spec%%|*}" +%Y-%m-%dT%H:%M:%S%z)" &&
+  for spec in "30|< 1m ago" "60|1 minute ago" "300|5 minutes ago" "3600|1 hour ago" \
+              "82800|23 hours ago" "86400|1 day ago" "3456000|40 days ago"; do
+    git config -f "$sf" status.lastRun "$(iso_ago "${spec%%|*}")" &&
     assert_contains "$(gs status --all)" "ok       $(printf '%-14s' "${spec#*|}") $WORK" || return 1
   done
 }
@@ -2538,9 +2549,9 @@ test_watch_new_note_24h() {
   assert_contains "$(gs status --all -v)" "$(printf '%s\n  mode:          fast-forward\n  result:        ok' "$T/p/x")" &&
   assert_contains "$(gs status --all -v)" "  note:          new" &&
   assert_eq "$(gs status --all | grep -c 'note: new')" 1 &&
-  git config -f "$(sf_of "$T/p/x")" status.watchInstalled "$(date -v-23H +%Y-%m-%dT%H:%M:%S%z)" &&
+  git config -f "$(sf_of "$T/p/x")" status.watchInstalled "$(iso_ago 82800)" &&
   assert_contains "$(gs status --all)" "note: new" &&
-  git config -f "$(sf_of "$T/p/x")" status.watchInstalled "$(date -v-25H +%Y-%m-%dT%H:%M:%S%z)" &&
+  git config -f "$(sf_of "$T/p/x")" status.watchInstalled "$(iso_ago 90000)" &&
   assert_not_contains "$(gs status --all)" "note: new" && assert_not_contains "$(gs status --all -v)" "new"
 }
 test_watch_new_note_when_blocked() {
@@ -3384,7 +3395,7 @@ capped_one() {
   # set -m only so the test starts with SIGINT enabled (a plain background job ignores it);
   # the kill does not rely on it.
   set -m
-  GS_TEST_INNER=1 sh "$0" --one "$1" >"$o" 2>&1 &
+  GS_TEST_INNER=1 $GS_TEST_RUNNER "$0" --one "$1" >"$o" 2>&1 &
   pid=$!
   set +m
   ( sleep "$GS_TEST_CAP"; : > "$o.timeout"; kill_tree TERM "$pid"; sleep 2; kill_tree KILL "$pid" ) >/dev/null 2>&1 &
@@ -3413,6 +3424,6 @@ fi
 JOBS=${GS_TEST_JOBS:-$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}
 [ -n "${GS_TEST_JOBS:-}" ] || [ "$JOBS" -le 8 ] || JOBS=8
 # Results are printed as each test finishes; awk counts them and sets the exit code.
-printf '%s\n' $TESTS | xargs -P "$JOBS" -n1 sh "$0" --one 2>&1 |
+printf '%s\n' $TESTS | xargs -P "$JOBS" -n1 $GS_TEST_RUNNER "$0" --one 2>&1 |
   awk '{ print; fflush() } /^PASS /{ p++ } /^FAIL /{ f++ }
     END { print "passed: " p+0 " failed: " f+0; exit f > 0 }'

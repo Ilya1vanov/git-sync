@@ -29,6 +29,11 @@ assert_not_contains() { case "$1" in *"$2"*) fail "expected NOT to contain [$2] 
 assert_file() { [ -f "$1" ] || fail "missing file $1"; }
 # perms PATH: the permission string of PATH (rwx------), the same on BSD and GNU.
 perms() { ls -ld "$1" | cut -c2-10; }
+# iso_ago SECS: local time SECS seconds ago as git-sync stores it (BSD `date -r`, else GNU `date -d @`).
+iso_ago() {
+  local e=$(( $(date +%s) - $1 ))
+  date -r "$e" +%Y-%m-%dT%H:%M:%S%z 2>/dev/null || date -d "@$e" +%Y-%m-%dT%H:%M:%S%z
+}
 # plist_get FILE KEY: the value after <key>KEY</key> (last dotted component; <true/> reads as true),
 # for the agent plist's fixed layout.
 plist_get() {
