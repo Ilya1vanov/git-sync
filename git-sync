@@ -2344,17 +2344,24 @@ status_render() {
   if [ -z "$only" ]; then
     hzdir=$(mktemp -d "${TMPDIR:-/tmp}/git-sync-status.XXXXXX") || die "cannot create a temp dir"
     STATUS_TMP=$hzdir
-    trap 'rm -rf "$STATUS_TMP"' EXIT
+    trap 'kill $STATUS_PID 2>/dev/null; rm -rf "$STATUS_TMP"' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
+    # In background: list order prints each repo once its own result exists.
     list_repos | awk '{ print NR; print }' | tr '\n' '\0' |
-      xargs -0 -n 2 -P "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" "$(self_path)" __hazards "$hzdir"
+      xargs -0 -n 2 -P "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" "$(self_path)" __hazards "$hzdir" &
+    STATUS_PID=$!
+    [ "$list_order" = 1 ] || wait "$STATUS_PID"
   fi
   set --
   for f in "$GS_STATUS_DIR"/*; do [ -f "$f" ] && set -- "$@" "$f"; done
   { if [ -n "$only" ]; then printf '%s\n' "$only"; else list_repos; fi; } | while IFS= read -r repo; do
     i=$((i + 1))
     if [ -d "$repo" ]; then exists=1; else exists=0; fi
+    # A result file means the repo's checks are done (or xargs died).
+    if [ "$list_order" = 1 ] && [ "$exists" = 1 ] && [ -n "$hzdir" ]; then
+      while [ ! -f "$hzdir/$i" ] && kill -0 "$STATUS_PID" 2>/dev/null; do sleep 0.05; done
+    fi
     mode=
     # Mode for repos without a status file (verbose only).
     if [ "$verbose" = 1 ] && [ "$exists" = 1 ]; then
@@ -2373,7 +2380,7 @@ status_render() {
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$i" "$exists" "${mode:-$gmode}" "$hkeys" "$hdet" "$repo"
   done | awk -v verbose="$verbose" -v list_order="$list_order" -v now="$(date +%s)" \
-             -v home="$HOME" -f /dev/fd/3 - "$@" 3<<'AWK'
+             -v home="$HOME" -f /dev/fd/3 "$@" - 3<<'AWK'
 # git-config value: drop unescaped quotes, unescape \" \\ \n \t.
 function unq(v,   out, i, c) {
   out = ""
@@ -2428,6 +2435,7 @@ FILENAME == "-" {
   split($0, a, "\t")
   n++; idx[n] = a[1]; ex[n] = a[2]; cmode[n] = a[3]; hk[n] = a[4]; hd[n] = a[5]; gsub("\002", "\t", hd[n])
   rp[n] = substr($0, length(a[1]) + length(a[2]) + length(a[3]) + length(a[4]) + length(a[5]) + 6)
+  if (list_order) { render(n); fflush() }
   next
 }
 FNR == 1 { p = "" ; delete f }
@@ -2441,48 +2449,55 @@ FNR == 1 { p = "" ; delete f }
 }
 # Each file ends with its fields collected; store them under its path.
 { if (p != "") for (k in f) S[p, k] = f[k] }
-END {
+function res_of(j) {
+  # A watch install writes a status file before the first sync: no result yet.
+  return !ex[j] ? "missing" : ((rp[j], "result") in S ? S[rp[j], "result"] : "pending")
+}
+function render(j,   repo, res, shown, blk, nts, isnew, e, cnt, line, q, b, ind) {
   ind = "                        "
-  for (r = 0; r <= 4; r++) {
+  repo = rp[j]
+  res = res_of(j)
+  shown = repo
+  if (index(repo, home "/") == 1) shown = "~" substr(repo, length(home) + 1)
+  blk = (repo, "blocker") in S ? S[repo, "blocker"] : ""
+  nts = (repo, "note") in S ? S[repo, "note"] : ""
+  # `new`: installed by a watch less than 24h ago. Shown even when blocked.
+  isnew = 0
+  if ((repo, "watchinstalled") in S) {
+    e = iso2epoch(S[repo, "watchinstalled"])
+    if (e >= 0 && now - e < 86400) { isnew = 1; nts = "new" (nts != "" ? "\001" nts : "") }
+  }
+  if (!verbose) {
+    printf "%-8s %-14s %s\n", res, ago((repo, "lastrun") in S ? S[repo, "lastrun"] : ""), shown
+    if (!ex[j]) return
+    if (blk != "") {
+      cnt = split(blk, b, "\001"); line = ""
+      for (q = 1; q <= cnt; q++) { sub(/ .*/, "", b[q]); line = line (q > 1 ? ", " : "") b[q] }
+      print ind "blocked by: " line (isnew ? "; note: new" : "")
+    } else if (nts != "") {
+      gsub("\001", "; ", nts); print ind "note: " nts
+    }
+    if (hk[j] != "") print ind "hazards: " hk[j]
+    return
+  }
+  if (printed++) print ""
+  print repo
+  if (!ex[j]) { print "  result:        missing"; return }
+  print "  mode:          " ((repo, "mode") in S ? S[repo, "mode"] : cmode[j])
+  print "  result:        " (res == "pending" ? "never" : res)
+  print "  last run:      " ((repo, "lastrun") in S ? S[repo, "lastrun"] : "never")
+  print "  last success:  " ((repo, "lastsuccess") in S ? S[repo, "lastsuccess"] : "never")
+  if (blk != "") { cnt = split(blk, b, "\001"); for (q = 1; q <= cnt; q++) print "  blocker:       " b[q] }
+  if (nts != "") { cnt = split(nts, b, "\001"); for (q = 1; q <= cnt; q++) print "  note:          " b[q] }
+  if (hd[j] != "") { print "  hazards:"; cnt = split(hd[j], b, "\001"); for (q = 1; q <= cnt; q++) print "    " b[q] }
+}
+END {
+  # LIST_ORDER records were rendered as they arrived.
+  for (r = 0; r <= 4 && !list_order; r++) {
     for (j = 1; j <= n; j++) {
-      repo = rp[j]
-      # A watch install writes a status file before the first sync: no result yet.
-      res = !ex[j] ? "missing" : ((repo, "result") in S ? S[repo, "result"] : "pending")
-      rank = list_order ? 0 : (res == "blocked" ? 0 : res == "error" ? 1 : res == "missing" ? 2 : sorts_hazard(hk[j]) ? 3 : 4)
-      if (rank != r) continue
-      shown = repo
-      if (index(repo, home "/") == 1) shown = "~" substr(repo, length(home) + 1)
-      blk = (repo, "blocker") in S ? S[repo, "blocker"] : ""
-      nts = (repo, "note") in S ? S[repo, "note"] : ""
-      # `new`: installed by a watch less than 24h ago. Shown even when blocked.
-      isnew = 0
-      if ((repo, "watchinstalled") in S) {
-        e = iso2epoch(S[repo, "watchinstalled"])
-        if (e >= 0 && now - e < 86400) { isnew = 1; nts = "new" (nts != "" ? "\001" nts : "") }
-      }
-      if (!verbose) {
-        printf "%-8s %-14s %s\n", res, ago((repo, "lastrun") in S ? S[repo, "lastrun"] : ""), shown
-        if (!ex[j]) continue
-        if (blk != "") {
-          cnt = split(blk, b, "\001"); line = ""
-          for (q = 1; q <= cnt; q++) { sub(/ .*/, "", b[q]); line = line (q > 1 ? ", " : "") b[q] }
-          print ind "blocked by: " line (isnew ? "; note: new" : "")
-        } else if (nts != "") {
-          gsub("\001", "; ", nts); print ind "note: " nts
-        }
-        if (hk[j] != "") print ind "hazards: " hk[j]
-        continue
-      }
-      if (printed++) print ""
-      print repo
-      if (!ex[j]) { print "  result:        missing"; continue }
-      print "  mode:          " ((repo, "mode") in S ? S[repo, "mode"] : cmode[j])
-      print "  result:        " (res == "pending" ? "never" : res)
-      print "  last run:      " ((repo, "lastrun") in S ? S[repo, "lastrun"] : "never")
-      print "  last success:  " ((repo, "lastsuccess") in S ? S[repo, "lastsuccess"] : "never")
-      if (blk != "") { cnt = split(blk, b, "\001"); for (q = 1; q <= cnt; q++) print "  blocker:       " b[q] }
-      if (nts != "") { cnt = split(nts, b, "\001"); for (q = 1; q <= cnt; q++) print "  note:          " b[q] }
-      if (hd[j] != "") { print "  hazards:"; cnt = split(hd[j], b, "\001"); for (q = 1; q <= cnt; q++) print "    " b[q] }
+      res = res_of(j)
+      rank = res == "blocked" ? 0 : res == "error" ? 1 : res == "missing" ? 2 : sorts_hazard(hk[j]) ? 3 : 4
+      if (rank == r) render(j)
     }
   }
 }

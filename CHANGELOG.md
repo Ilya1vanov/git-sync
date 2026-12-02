@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `git-sync status --all -l` prints each repo as soon as its hazard checks and those of the repos before it are done, instead of after all of them.
+
 ## v0.3.0 (2026-12-02)
 
 - On Linux, `git-sync start` sets up the agent as a systemd user timer (`git-sync.timer` and `git-sync.service` in `${XDG_CONFIG_HOME:-~/.config}/systemd/user`) running every `sync.period`; `stop` removes it and `status` shows whether it is loaded. Without a systemd user session `start` fails with `systemd user session not available`; git-sync never enables lingering.
