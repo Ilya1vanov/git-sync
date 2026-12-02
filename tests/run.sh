@@ -2660,11 +2660,13 @@ test_update_reloads_a_loaded_agent() {
   assert_eq "$(grep -c '^bootstrap' "$T/launchctl.calls")" 2 &&
   assert_eq "$(plutil -extract ProgramArguments.0 raw "$GIT_SYNC_AGENTS_DIR/com.git-sync.agent.plist")" "$T/b in/git-sync"
 }
+# The branch install carries this clone's GS_VERSION, so the release must be newer
+# than any real one, or update is a no-op that passes only while they are equal.
 test_update_moves_a_branch_install_to_the_release() {
-  make_updates 0.1.0 0.2.0 && make_archive && GIT_SYNC_REF=feature oneliner >/dev/null &&
+  make_updates 0.1.0 9.9.9 && make_archive && GIT_SYNC_REF=feature oneliner >/dev/null &&
   assert_eq "$("$T/b in/git-sync" --version)" "$(gs --version)" &&
   upd update -y </dev/null >/dev/null &&
-  assert_eq "$(upd --version)" "git-sync 0.2.0"
+  assert_eq "$(upd --version)" "git-sync 9.9.9"
 }
 test_install_sh_release_ref_reports_updated() {
   make_archive && oneliner >/dev/null &&
