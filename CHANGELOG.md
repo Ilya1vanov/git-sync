@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.2.1 (2026-12-02)
+
 - `git-sync status -a` is fast again: it checks repos for hazards in parallel and starts fewer git processes per repo (v0.2.0 took seconds with a few dozen repos).
 
 ## v0.2.0 (2026-12-01)
