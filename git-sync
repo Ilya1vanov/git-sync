@@ -2347,7 +2347,7 @@ status_render() {
     trap 'exit 130' INT
     trap 'exit 143' TERM
     list_repos | awk '{ print NR; print }' | tr '\n' '\0' |
-      xargs -0 -n 2 -P "$(sysctl -n hw.ncpu)" "$(self_path)" __hazards "$hzdir"
+      xargs -0 -n 2 -P "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" "$(self_path)" __hazards "$hzdir"
   fi
   set --
   for f in "$GS_STATUS_DIR"/*; do [ -f "$f" ] && set -- "$@" "$f"; done

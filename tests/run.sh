@@ -2029,6 +2029,14 @@ test_hazards_all_compact_line_and_clean_repo() {
   assert_eq "$(printf '%s\n' "$out" | grep -c 'hazards:')" 1 &&
   assert_eq "$(printf '%s\n' "$out" | grep -A1 "$WORK" | grep -c hazards)" 0
 }
+# Linux has no sysctl hw.ncpu: the parallel hazard checks must not depend on it.
+test_hazards_all_without_sysctl_hw_ncpu() {
+  make_repos && git config --global git-sync.ffCheckedOut true && hza_clone b && gs install "$WORK" >/dev/null && gs install "$T/b" >/dev/null && hza_ahead b &&
+  mkdir "$T/nosysctl" && printf '#!/bin/sh\nexit 1\n' >"$T/nosysctl/sysctl" && chmod +x "$T/nosysctl/sysctl" &&
+  out=$(PATH="$T/nosysctl:$PATH" gs status -a 2>&1) &&
+  assert_contains "$out" "                        hazards: develop:ahead" &&
+  assert_not_contains "$out" "xargs"
+}
 test_hazards_all_compact_keys_after_blocker() {
   make_repos && git config --global git-sync.ffCheckedOut true && gs install "$WORK" >/dev/null && git -C "$WORK" remote add dead "$T/nope.git" &&
   git -C "$WORK" config git-sync.branches "develop nope" && git -C "$WORK" checkout -q develop &&
