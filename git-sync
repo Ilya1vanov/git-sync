@@ -2421,8 +2421,10 @@ FNR == 1 { p = "" ; delete f }
 /^[ \t]*[A-Za-z]+[ \t]*=/ {
   k = $0; sub(/^[ \t]*/, "", k); sub(/[ \t]*=.*/, "", k); k = tolower(k)
   v = $0; sub(/^[^=]*=[ \t]?/, "", v); v = unq(v)
+  # membership tested before the assignment: mawk creates f[k] before evaluating the right side
   if (k == "path") p = v
-  else f[k] = (k == "blocker" || k == "note") && (k in f) ? f[k] "\001" v : v
+  else if ((k == "blocker" || k == "note") && (k in f)) f[k] = f[k] "\001" v
+  else f[k] = v
 }
 # Each file ends with its fields collected; store them under its path.
 { if (p != "") for (k in f) S[p, k] = f[k] }
