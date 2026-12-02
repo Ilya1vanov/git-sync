@@ -247,8 +247,27 @@ elif [ -n "${BASH_VERSION-}" ]; then
   # Several matches are listed as "word  -- description"; a single match is
   # inserted bare. Empty COMPREPLY falls back to filenames (-o default).
   # Not named _git_sync: git's own completion calls _git_<sub> for "git sync".
+  # bash >= 4 splits COMP_WORDS at ":" (COMP_WORDBREAKS; 3.2 does not): rejoin
+  # pieces with no whitespace between them in COMP_LINE. Sets cw (words up to
+  # the cursor, current last).
+  __git_sync_bash_words() {
+    local rest=${COMP_LINE:0:COMP_POINT} i w glued
+    cw=()
+    for (( i = 0; i <= COMP_CWORD; i++ )); do
+      w=${COMP_WORDS[i]} glued=1
+      if [[ $rest == [[:space:]]* ]]; then glued=0; rest=${rest#"${rest%%[![:space:]]*}"}; fi
+      rest=${rest#"$w"}
+      if (( i > 0 && glued )) && [[ $w == :* || ${cw[${#cw[@]}-1]} == *: ]]; then
+        cw[${#cw[@]}-1]+=$w
+      else
+        cw+=("$w")
+      fi
+    done
+  }
   __git_sync_bash() {
-    local cur=${COMP_WORDS[COMP_CWORD]} line word max=0 dirs=0 i pre=
+    local -a cw
+    __git_sync_bash_words
+    local cur=${cw[${#cw[@]}-1]} line word max=0 dirs=0 i pre=
     local -a words=() descs=()
     # Readline replaces only the text after the last ":" (COMP_WORDBREAKS),
     # so replies must drop the part of cur up to it.
@@ -264,7 +283,7 @@ elif [ -n "${BASH_VERSION-}" ]; then
           words+=("$word"); descs+=("${line#*$'\t'}")
           if (( ${#word} > max )); then max=${#word}; fi ;;
       esac
-    done < <(__git_sync_hints "${COMP_WORDS[@]:1:COMP_CWORD-1}")
+    done < <(__git_sync_hints "${cw[@]:1:${#cw[@]}-2}")
     COMPREPLY=()
     if (( dirs )) && [[ $cur != -* ]]; then return 0; fi
     if (( ${#words[@]} == 1 )); then COMPREPLY=("${words[0]}"); return 0; fi

@@ -18,6 +18,7 @@
 - The offline check reads the kernel routing tables (`/proc/net/route`, `/proc/net/ipv6_route`) on Linux and counts as online on unknown platforms; the macOS check is unchanged. Only an IPv4 default with a zero mask that is up, or an IPv6 default that is not a reject route, counts (split-default VPN routes do not).
 - On Linux, `stop` fails with `systemd user session not available` and keeps the units when the user manager is unreachable, instead of deleting them and reporting `Stopped`. Linux needs systemd >= 240 (`StandardOutput=append:`).
 - Paths and values containing backslashes print verbatim under dash.
+- bash completion of a repo path containing `:` works on bash 4 and later (e.g. Linux, Homebrew bash), which split the word at `:`; only bash 3.2 completed it before.
 - Setup's `PATH` hint names the profile your login shell reads: `~/.zprofile` for zsh, `~/.bash_profile` (if it exists) or `~/.profile` otherwise, instead of always `~/.zprofile`.
 - Setup (and so `update`) on Linux reloads an active `git-sync.timer` onto the new copy, leaves an inactive one alone, and notes a previous copy that still exists, as on macOS.
 - On Linux, job-run notifications go through `notify-send`; a missing `notify-send` or desktop session bus only logs `notification failed`. On other platforms nothing is sent.
