@@ -438,7 +438,9 @@ git-sync status --all -v   # full per-repo detail: mode, last run/success,
 git-sync status --all -l   # keep sync-list order (default: blocked, error,
                            #   missing, then repos with hazards other than
                            #   only checked-out/ahead, then the rest;
-                           #   combines with -v)
+                           #   combines with -v; each repo prints as soon as
+                           #   its checks and those of the repos before it
+                           #   are done)
 git-sync list              # one line per repo: path, mode, last result, then
                            #   "Watched roots:" and "Excluded:" sections if any
 git-sync list -w           # only the watched roots, one path per line

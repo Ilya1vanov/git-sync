@@ -1884,6 +1884,28 @@ test_status_attention_first_default() {
   out=$(gs status --all -l -v) && assert_eq "$(printf '%s\n' "$out" | sed -n '4p')" "$T/a" &&
   { gs status --all --blocked-first 2>/dev/null; assert_eq $? 2; }
 }
+test_status_all_list_order_streams() {
+  make_repos && gs install "$WORK" >/dev/null &&
+  git clone -q "$T/remote.git" "$T/b" && gs install "$T/b" >/dev/null &&
+  git clone -q "$T/remote.git" "$T/c" && gs install "$T/c" >/dev/null &&
+  real=$(command -v git) && mkdir "$T/gitbin" &&
+  { echo '#!/bin/sh'
+    echo "case \" \$* \" in *\" $T/b \"*) n=0; while [ ! -e \"$T/go\" ] && [ \$n -lt 600 ]; do sleep 0.1; n=\$((n + 1)); done ;; esac"
+    echo "exec \"$real\" \"\$@\""; } > "$T/gitbin/git" && chmod +x "$T/gitbin/git" &&
+  gs status --all -l > "$T/plain" &&
+  for v in "" -v; do
+    rm -f "$T/go" "$T/out"
+    PATH="$T/gitbin:$PATH" "$GS" status --all -l $v > "$T/out" &
+    pid=$! n=0
+    # the repo before the held one shows up while the held one is still checked
+    while ! grep -q "$WORK" "$T/out" 2>/dev/null && [ $n -lt 300 ]; do sleep 0.1; n=$((n + 1)); done
+    grep -q "$WORK" "$T/out" || { touch "$T/go"; kill "$pid" 2>/dev/null; return 1; }
+    assert_not_contains "$(cat "$T/out")" "$T/b" || { touch "$T/go"; return 1; }
+    touch "$T/go"; wait "$pid" || return 1
+    # same bytes as a run that does not wait
+    if [ -z "$v" ]; then assert_eq "$(cat "$T/out")" "$(cat "$T/plain")" || return 1; fi
+  done
+}
 test_status_compact_tilde_and_bad_flag() {
   git init -q "$HOME/proj" && gs install "$HOME/proj" >/dev/null &&
   assert_contains "$(gs status --all)" "pending  never          ~/proj" &&
