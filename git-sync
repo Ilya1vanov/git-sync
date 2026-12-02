@@ -692,6 +692,16 @@ jobctl_give() {
   [ -z "$GS_WORKER" ] || rmdir "$GS_HOME/jobctl" 2>/dev/null
 }
 
+# tty_foreground: this shell's process group owns the terminal. A background
+# job (`git-sync sync &`) must not turn job control on: dash's `set -m` would
+# send SIGTTIN to its own group and stop git-sync itself.
+tty_foreground() {
+  local t
+  t=$(ps -o tpgid= -o pgid= -p $$ 2>/dev/null) || return 1
+  set -- $t
+  [ "$#" = 2 ] && [ "$1" = "$2" ]
+}
+
 # sleeper_stop: stop the sleeper subshell and its `sleep` (the subshell first,
 # or it would go on and fire).
 sleeper_stop() {
@@ -720,6 +730,8 @@ fetch_bounded() {
   # a subshell: a failed redirection of a special builtin exits dash itself
   ( : </dev/tty ) 2>/dev/null && tty=1
   [ -z "$tty" ] || jobctl_take || tty=
+  # after the turn: meanwhile another worker may hold the terminal
+  [ -z "$tty" ] || tty_foreground || { jobctl_give; tty=; }
   sig_defer
   [ -z "$tty" ] || set -m 2>/dev/null
   if [ -n "$url" ]; then

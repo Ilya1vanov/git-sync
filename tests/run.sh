@@ -1023,6 +1023,20 @@ test_sync_all_on_terminal_not_stopped() {
   assert_contains "$out" "$T/w 2: blocked (fetch-failed:origin)" &&
   assert_contains "$out" "$T/w 3: blocked (fetch-failed:origin)"
 }
+# A run started in the background of a terminal (`git-sync sync &`) runs to the
+# end: under dash, turning job control on there stopped git-sync itself.
+test_sync_in_terminal_background_not_stopped() {
+  command -v expect >/dev/null || { echo "    (skipped: no expect)" >&2; return 0; }
+  make_repos && gs install "$WORK" >/dev/null && gs config --global sync.fetchTimeout $TO &&
+  git -C "$WORK" remote set-url origin "ssh://example.invalid/x.git" &&
+  printf '#!/bin/sh\nsleep 2; exit 1\n' > "$T/bin/ssh" && chmod +x "$T/bin/ssh" &&
+  printf 'set timeout 40\nspawn -noecho {*}$argv\nexpect eof\n' > "$T/tty.exp" || return 1
+  ( unset GIT_SSH_COMMAND GIT_SSH; PATH="$T/bin:$PATH"
+    expect -f "$T/tty.exp" /bin/sh -c 'set -m; "$0" sync "$1" & wait $!; echo "[exit $?]"' "$GS" "$WORK" ) > "$T/tty.out" 2>&1
+  out=$(cat "$T/tty.out")
+  assert_contains "$out" "$WORK: blocked (fetch-failed:origin)" &&
+  assert_contains "$out" "[exit 1]"
+}
 # ... and its workers still fail a fetch that prompts on the terminal at once.
 test_sync_all_on_terminal_prompt_fails_early() {
   command -v expect >/dev/null || { echo "    (skipped: no expect)" >&2; return 0; }
