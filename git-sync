@@ -518,7 +518,7 @@ run_interrupted() {
     if [ -n "$workers" ] && ! wait_gone $((GS_ABORT_GRACE + 2)) $workers; then
       tree_reap "$GS_ABORT_GRACE" $workers
     fi
-    rm -rf "$GS_HOME"/fetch.*
+    rm -rf "$GS_HOME"/fetch.* "$GS_HOME/jobctl"
   fi
   host_state_clear
   exit 1
@@ -670,6 +670,27 @@ GS_FETCH_DIR=
 # Seconds a fetch gets to exit after TERM before KILL: on timeout, on interrupt.
 GS_FETCH_GRACE=5
 GS_ABORT_GRACE=2
+# Set in `__sync-one` workers, which share the run's terminal.
+GS_WORKER=
+
+# jobctl_take / jobctl_give: one worker at a time turns job control on. dash's
+# `set -m` moves the shell to its own group and hands it the terminal; a second
+# worker turning it on meanwhile finds itself in the background and sends
+# SIGTTIN to its own group: the user's whole job. The turn is the atomic mkdir
+# of GS_HOME/jobctl, held only while the fetch and its sleeper start; after 2s
+# without it (a worker killed holding it) the fetch runs without job control.
+# Outside workers both do nothing.
+jobctl_take() {
+  local n=0
+  [ -n "$GS_WORKER" ] || return 0
+  until mkdir "$GS_HOME/jobctl" 2>/dev/null; do
+    n=$((n + 1)); [ "$n" -le $((2 * GS_POLL_HZ)) ] || return 1
+    sleep "$GS_POLL"
+  done
+}
+jobctl_give() {
+  [ -z "$GS_WORKER" ] || rmdir "$GS_HOME/jobctl" 2>/dev/null
+}
 
 # sleeper_stop: stop the sleeper subshell and its `sleep` (the subshell first,
 # or it would go on and fire).
@@ -698,6 +719,7 @@ fetch_bounded() {
   rm -f "$d/timeout" "$d/stopped" "$d/reaped"
   # a subshell: a failed redirection of a special builtin exits dash itself
   ( : </dev/tty ) 2>/dev/null && tty=1
+  [ -z "$tty" ] || jobctl_take || tty=
   sig_defer
   [ -z "$tty" ] || set -m 2>/dev/null
   if [ -n "$url" ]; then
@@ -727,7 +749,7 @@ fetch_bounded() {
     exit 0
   ) </dev/null >/dev/null 2>&1 &
   GS_SLEEPER_PID=$!
-  [ -z "$tty" ] || set +m 2>/dev/null
+  [ -z "$tty" ] || { set +m 2>/dev/null; jobctl_give; }
   sig_resume
   wait "$GS_FETCH_PID" 2>/dev/null
   rc=$?
@@ -1229,6 +1251,7 @@ worker_interrupted() {
 # asynchronous list without job control), which a shell cannot trap.
 cmd___sync_one() {
   GS_JOB=$1
+  GS_WORKER=1
   GS_SIG_HANDLER=worker_interrupted
   trap 'on_signal' TERM
   jitter_sleep
@@ -2057,6 +2080,7 @@ cmd_sync() {
   fi
   # The lock guarantees no other run; leftovers are from a killed run.
   rm -f "$GS_HOME"/run.*
+  rm -rf "$GS_HOME/jobctl"
   host_state_clear
   runfile="$GS_HOME/run.$$"
   : > "$runfile" || die "cannot write $runfile"

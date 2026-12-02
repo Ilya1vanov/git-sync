@@ -991,6 +991,49 @@ test_fetch_stopped_on_terminal_input_fails_early() {
   [ "$el" -lt 15 ] || { echo "    took ${el}s"; return 1; }
   assert_eq "$(marked $TO)" ""
 }
+# A manual `sync --all` from a terminal runs to the end. Under dash, a worker
+# enabling job control took the terminal, and the next one stopped the user's
+# whole job with SIGTTIN.
+test_sync_all_on_terminal_not_stopped() {
+  command -v expect >/dev/null || { echo "    (skipped: no expect)" >&2; return 0; }
+  make_repos || return 1
+  for r in "$WORK" "$T/w 2" "$T/w 3"; do
+    [ -d "$r" ] || git clone -q "$T/remote.git" "$r" || return 1
+    git -C "$r" remote set-url origin "ssh://example.invalid/x.git" && gs install "$r" >/dev/null || return 1
+  done
+  gs config --global sync.fetchTimeout $TO &&
+  printf '#!/bin/sh\nsleep 2; exit 1\n' > "$T/bin/ssh" && chmod +x "$T/bin/ssh" || return 1
+  # started by a job-control shell, as from a terminal: spawned directly, the run
+  # would be an orphaned process group, which SIGTTIN cannot stop
+  printf 'set timeout 40\nspawn -noecho {*}$argv\nexpect eof\n' > "$T/tty.exp" || return 1
+  ( unset GIT_SSH_COMMAND GIT_SSH; PATH="$T/bin:$PATH"
+    expect -f "$T/tty.exp" /bin/sh -c 'set -m; "$0" sync --all; echo "[exit $?]"' "$GS" ) > "$T/tty.out" 2>&1
+  out=$(cat "$T/tty.out")
+  assert_contains "$out" "[exit 1]" &&
+  assert_contains "$out" "$WORK: blocked (fetch-failed:origin)" &&
+  assert_contains "$out" "$T/w 2: blocked (fetch-failed:origin)" &&
+  assert_contains "$out" "$T/w 3: blocked (fetch-failed:origin)"
+}
+# ... and its workers still fail a fetch that prompts on the terminal at once.
+test_sync_all_on_terminal_prompt_fails_early() {
+  command -v expect >/dev/null || { echo "    (skipped: no expect)" >&2; return 0; }
+  make_repos || return 1
+  for r in "$WORK" "$T/w 2" "$T/w 3"; do
+    [ -d "$r" ] || git clone -q "$T/remote.git" "$r" || return 1
+    git -C "$r" remote set-url origin "ssh://example.invalid/x.git" && gs install "$r" >/dev/null || return 1
+  done
+  gs config --global sync.fetchTimeout $TO &&
+  printf '#!/bin/sh\nprintf "Password: " >/dev/tty; read x </dev/tty; exit 1\n' > "$T/bin/ssh" &&
+  chmod +x "$T/bin/ssh" &&
+  printf 'set timeout 40\nspawn -noecho {*}$argv\nexpect eof\n' > "$T/tty.exp" || return 1
+  start=$(date +%s)
+  ( unset GIT_SSH_COMMAND GIT_SSH; PATH="$T/bin:$PATH"
+    expect -f "$T/tty.exp" /bin/sh -c 'set -m; "$0" sync --all; echo "[exit $?]"' "$GS" ) > "$T/tty.out" 2>&1
+  el=$(( $(date +%s) - start ))
+  assert_contains "$(cat "$T/tty.out")" "[exit 1]" &&
+  assert_eq "$(grep -c 'stopped waiting for terminal input' "$GIT_SYNC_HOME/git-sync.log")" 3 &&
+  [ "$el" -lt 20 ] || { echo "    took ${el}s"; return 1; }
+}
 # poll TENTHS CONDITION: re-evaluates CONDITION every 0.1s; fails after TENTHS tries.
 poll() {
   local n=0
