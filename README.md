@@ -31,7 +31,8 @@ This sets up `git-sync` in `${PREFIX:-$HOME/.local/bin}` and its completion in
 `${XDG_DATA_HOME:-$HOME/.local/share}/git-sync`. It needs no `sudo`
 (`PREFIX=<dir>` before `sh` picks another directory) and never edits your
 shell rc files. If the directory is not on your `PATH`, it prints the line to
-add to `~/.zprofile`. Then add repos and start the agent:
+add to your login shell's profile (`~/.zprofile` for zsh, `~/.bash_profile` or
+`~/.profile` for bash). Then add repos and start the agent:
 
 ```sh
 cd /path/to/repo

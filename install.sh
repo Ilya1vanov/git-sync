@@ -16,7 +16,7 @@
 set -u
 
 main() {
-  local mode src bin hints new old loaded=0 old_agent= self
+  local mode src bin hints new old loaded=0 old_agent= self profile
   bin=${PREFIX:-$HOME/.local/bin}/git-sync
   hints=${XDG_DATA_HOME:-$HOME/.local/share}/git-sync/git-sync-completion.sh
   TMP=
@@ -90,7 +90,13 @@ main() {
   case ":${PATH-}:" in
     *":$(dirname "$bin"):"*) ;;
     *)
-      echo "$(dirname "$bin") is not in your PATH. Add this line to ~/.zprofile, then open a new terminal:"
+      # the profile the login shell reads: zsh's, bash's own if it exists, else ~/.profile
+      case ${SHELL-} in
+        */zsh) profile=.zprofile ;;
+        */bash) if [ -e "$HOME/.bash_profile" ]; then profile=.bash_profile; else profile=.profile; fi ;;
+        *) profile=.profile ;;
+      esac
+      echo "$(dirname "$bin") is not in your PATH. Add this line to ~/$profile, then open a new login shell:"
       echo "  export PATH=\"$(dirname "$bin"):\$PATH\"" ;;
   esac
   [ -z "$old" ] || return 0

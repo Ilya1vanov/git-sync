@@ -257,6 +257,15 @@ test_install_sh_path_hint() {
   out=$(PATH="/usr/bin:$T/b in:/bin" oneliner) &&
   assert_not_contains "$out" "PATH"
 }
+# The hint names the profile the login shell reads (bash on Debian, zsh on macOS).
+test_install_sh_path_hint_profile_per_shell() {
+  make_archive &&
+  assert_contains "$(SHELL=/bin/zsh PATH="/usr/bin:/bin" oneliner)" "Add this line to ~/.zprofile, then open a new login shell:" &&
+  assert_contains "$(SHELL=/bin/bash PATH="/usr/bin:/bin" oneliner)" "Add this line to ~/.profile, then open a new login shell:" &&
+  : > "$HOME/.bash_profile" &&
+  assert_contains "$(SHELL=/usr/bin/bash PATH="/usr/bin:/bin" oneliner)" "Add this line to ~/.bash_profile, then open a new login shell:" &&
+  assert_contains "$(SHELL=/usr/bin/fish PATH="/usr/bin:/bin" oneliner)" "Add this line to ~/.profile, then open a new login shell:"
+}
 test_install_sh_agent_not_loaded_not_started() {
   make_archive && out=$(oneliner) &&
   assert_not_contains "$out" "agent" &&
