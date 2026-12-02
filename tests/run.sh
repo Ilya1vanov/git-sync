@@ -1906,6 +1906,54 @@ test_status_all_list_order_streams() {
     if [ -z "$v" ]; then assert_eq "$(cat "$T/out")" "$(cat "$T/plain")" || return 1; fi
   done
 }
+# A worker whose checks fail still publishes its result file, so `-l` and the
+# progress line never wait on it.
+test_status_all_hazards_worker_publishes_on_failure() {
+  mkdir "$T/hz" && gs __hazards "$T/hz" 1 "$T/no such repo"
+  assert_file "$T/hz/1" && assert_no_file "$T/hz/1.tmp"
+}
+# -l with -v prints the same bytes whether or not a repo's checks are slow.
+test_status_all_list_order_verbose_same_bytes() {
+  make_repos && gs install "$WORK" >/dev/null &&
+  git clone -q "$T/remote.git" "$T/b" && gs install "$T/b" >/dev/null &&
+  gs status --all -avl > "$T/plain" 2>"$T/err" || return 1
+  real=$(command -v git) && mkdir "$T/gitbin" &&
+  { echo '#!/bin/sh'
+    echo "case \" \$* \" in *\" $T/b \"*) sleep 1 ;; esac"
+    echo "exec \"$real\" \"\$@\""; } > "$T/gitbin/git" && chmod +x "$T/gitbin/git" &&
+  PATH="$T/gitbin:$PATH" "$GS" status --all -avl > "$T/slow" 2>>"$T/err" || return 1
+  assert_eq "$(cat "$T/slow")" "$(cat "$T/plain")" &&
+  assert_contains "$(cat "$T/slow")" "  mode:" && assert_eq "$(cat "$T/err")" ""
+}
+# -l copes with paths holding spaces, colons and tabs, in both detail levels.
+test_status_all_list_order_tricky_paths() {
+  make_repos && d="$T/sp ace:colon	tab" && git clone -q "$T/remote.git" "$d" || return 1
+  gs install "$WORK" >/dev/null && gs install "$d" >/dev/null || return 1
+  for f in -al -avl; do
+    gs status --all $f > "$T/o" 2>"$T/e" || return 1
+    assert_contains "$(cat "$T/o")" "$d" && assert_contains "$(cat "$T/o")" "$WORK" &&
+    assert_eq "$(cat "$T/e")" "" || return 1
+  done
+}
+# On a terminal: no progress line with -l or for a single repo; an interrupt
+# during `status --all` erases the line and removes the temp dir.
+test_status_all_progress_interrupt_and_quiet_modes() {
+  command -v expect >/dev/null || { echo "    (skipped: no expect)" >&2; return 0; }
+  make_repos && gs install "$WORK" >/dev/null || return 1
+  real=$(command -v git) && mkdir "$T/gitbin" "$T/tmp" &&
+  { echo '#!/bin/sh'; echo 'case " $* " in *" rev-parse "*) sleep 1;; esac'
+    echo "exec \"$real\" \"\$@\""; } > "$T/gitbin/git" && chmod +x "$T/gitbin/git" &&
+  printf 'set timeout 60\nspawn -noecho {*}$argv\nexpect eof\n' > "$T/tty.exp" || return 1
+  for a in "status --all -l" "status $WORK"; do
+    ( PATH="$T/gitbin:$PATH"; expect -f "$T/tty.exp" "$GS" $a ) > "$T/tty.out" 2>&1
+    assert_not_contains "$(cat "$T/tty.out")" "Checking hazards" || return 1
+  done
+  printf 'set timeout 60\nspawn -noecho {*}$argv\nexpect "Checking hazards"\nsleep 0.3\nsend "\\003"\nexpect eof\n' > "$T/int.exp"
+  ( PATH="$T/gitbin:$PATH" TMPDIR="$T/tmp"; export TMPDIR; expect -f "$T/int.exp" "$GS" status --all ) > "$T/tty.out" 2>&1
+  assert_contains "$(cat "$T/tty.out")" "Checking hazards: 0/1" &&
+  assert_contains "$(tr -d '\n' < "$T/tty.out" | sed 's/.*Checking hazards: 0\/1//')" "$(printf '\r\033[K')" &&
+  assert_eq "$(ls "$T/tmp")" ""
+}
 test_status_compact_tilde_and_bad_flag() {
   git init -q "$HOME/proj" && gs install "$HOME/proj" >/dev/null &&
   assert_contains "$(gs status --all)" "pending  never          ~/proj" &&
