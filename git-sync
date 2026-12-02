@@ -2323,6 +2323,27 @@ cmd_notifications() {
   fi
 }
 
+# status_progress DIR TOTAL: while the hazard workers run (STATUS_XARGS), redraw
+# "Checking hazards: N/TOTAL" on stderr, only when it is a terminal. A finished
+# repo is a numeric file in DIR (see cmd___hazards).
+status_progress() {
+  [ -t 2 ] || return 0
+  STATUS_SHOWN=1
+  while :; do
+    printf '\rChecking hazards: %s/%s' "$(ls "$1" | grep -c '^[0-9][0-9]*$')" "$2" >&2
+    kill -0 "$STATUS_XARGS" 2>/dev/null || break
+    sleep 0.1
+  done
+}
+
+# status_progress_end: erase the progress line; on a signal also stop xargs.
+status_progress_end() {
+  [ -n "${STATUS_XARGS-}" ] && kill "$STATUS_XARGS" 2>/dev/null
+  [ -n "${STATUS_SHOWN-}" ] && printf '\r\033[K' >&2
+  STATUS_SHOWN= STATUS_XARGS=
+  return 0
+}
+
 # status_render VERBOSE LIST_ORDER [REPO]: the per-repo part of `status`, of
 # every listed repo or only of REPO (an installed repo) when given. One awk pass
 # reads the repo list and every status file (matched by status.path), so the
@@ -2345,10 +2366,16 @@ status_render() {
     hzdir=$(mktemp -d "${TMPDIR:-/tmp}/git-sync-status.XXXXXX") || die "cannot create a temp dir"
     STATUS_TMP=$hzdir
     trap 'rm -rf "$STATUS_TMP"' EXIT
-    trap 'exit 130' INT
-    trap 'exit 143' TERM
-    list_repos | awk '{ print NR; print }' | tr '\n' '\0' |
-      xargs -0 -n 2 -P "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" "$(self_path)" __hazards "$hzdir"
+    trap 'status_progress_end; exit 130' INT
+    trap 'status_progress_end; exit 143' TERM
+    # The input goes through a file so that $! is xargs itself.
+    list_repos | awk '{ print NR; print }' | tr '\n' '\0' > "$hzdir/list"
+    xargs -0 -n 2 -P "$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)" "$(self_path)" __hazards "$hzdir" < "$hzdir/list" &
+    STATUS_XARGS=$!
+    status_progress "$hzdir" "$(list_repos | wc -l | tr -d ' ')"
+    wait "$STATUS_XARGS"
+    STATUS_XARGS=
+    status_progress_end
   fi
   set --
   for f in "$GS_STATUS_DIR"/*; do [ -f "$f" ] && set -- "$@" "$f"; done

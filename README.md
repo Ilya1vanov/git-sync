@@ -430,6 +430,8 @@ git-sync status --all      # agent state, period, notifications, then per repo:
                            #   <result> <last run, time ago> <path>, plus
                            #   blocker keys (or notes) on a second line, and
                            #   a "hazards: <key>, <key>" line if there are any
+                           # (on a terminal, stderr shows "Checking hazards: N/M"
+                           #   while the repos are checked)
 git-sync status --all -v   # full per-repo detail: mode, last run/success,
                            #   every blocker with its detail, every note, and
                            #   the hazards with their details

@@ -1800,6 +1800,24 @@ test_status_all_hazard_result_appears_only_when_done() {
   PATH="$T/gitbin:$PATH" gs __hazards "$T/hz" 1 "$WORK" &&
   assert_no_file "$T/early" && assert_file "$T/hz/1" && assert_eq "$(ls "$T/hz")" 1
 }
+# `status --all` shows "Checking hazards: N/M" on stderr only on a terminal,
+# erased before the report; never on a pipe or a redirected stderr.
+test_status_all_progress_line_only_on_terminal() {
+  make_repos && gs install "$WORK" >/dev/null || return 1
+  gs status --all > "$T/out" 2> "$T/err" || return 1
+  assert_eq "$(cat "$T/err")" "" || return 1
+  command -v expect >/dev/null || { echo "    (skipped terminal part: no expect)" >&2; return 0; }
+  real=$(command -v git) && mkdir "$T/gitbin" &&
+  { echo '#!/bin/sh'; echo 'case " $* " in *" rev-parse "*) sleep 1;; esac'
+    echo "exec \"$real\" \"\$@\""; } > "$T/gitbin/git" && chmod +x "$T/gitbin/git" &&
+  printf 'set timeout 60\nspawn -noecho {*}$argv\nexpect eof\n' > "$T/tty.exp" || return 1
+  ( PATH="$T/gitbin:$PATH"; expect -f "$T/tty.exp" "$GS" status --all ) > "$T/tty.out" 2>&1
+  out=$(cat "$T/tty.out")
+  assert_contains "$out" "Checking hazards: 0/1" &&
+  assert_contains "$out" "Checking hazards: 1/1" &&
+  # erased (CR + clear-to-end) after the last redraw, before the repo line
+  assert_contains "$(tr -d '\r' < "$T/tty.out" | sed 's/.*\[K//' | grep -c "$WORK")" 1
+}
 test_status_compact() {
   make_repos && gs install "$WORK" >/dev/null &&
   git clone -q "$T/remote.git" "$T/other" && gs install "$T/other" >/dev/null &&
