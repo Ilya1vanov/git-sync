@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- tests fix;
 
 ## v0.3.1 (2026-12-03)
 
