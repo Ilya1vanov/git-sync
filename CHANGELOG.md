@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## v0.3.1 (2026-12-03)
+
 - `git-sync status --all` shows a `Checking hazards: N/M` progress line on stderr while it checks repos, only when stderr is a terminal; it is erased before the report.
 - `git-sync status --all -l` prints each repo as soon as its hazard checks and those of the repos before it are done, instead of after all of them.
 
