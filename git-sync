@@ -4,7 +4,7 @@ set -u
 
 # ---- constants ----
 # Names the last release (0.0.0 before the first); only release.sh changes it.
-GS_VERSION='0.3.1'
+GS_VERSION='0.3.2'
 GS_HOME=${GIT_SYNC_HOME:-$HOME/.git-sync}
 GS_CONFIG="$GS_HOME/config"
 GS_STATUS_DIR="$GS_HOME/status"
