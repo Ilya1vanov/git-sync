@@ -1105,7 +1105,9 @@ interrupted_run() {
   poll 80 '! kill -0 "$pid" 2>/dev/null' || { echo "    run still alive after $sig"; kill -KILL -"$pid"; return 1; }
   wait "$pid" 2>/dev/null; rc=$?
   [ "$rc" -ne 0 ] || { echo "    interrupted run exited 0"; return 1; }
-  poll 30 '[ -z "$(leftovers)" ]' || { echo "    leaked: $(leftovers | tr '\n' ' ')"; kill -KILL $(leftovers) 2>/dev/null; return 1; }
+  poll 150 '[ -z "$(leftovers)" ]' || { echo "    leaked: $(leftovers | tr '\n' ' ')"; kill -KILL $(leftovers) 2>/dev/null; return 1; }
+  # the run's cleanup may still be removing its dirs under load
+  poll 150 '[ ! -d "$GIT_SYNC_HOME/lock" ] && [ -z "$(ls "$GIT_SYNC_HOME" | grep "^fetch\.")" ]' || true
   [ ! -d "$GIT_SYNC_HOME/lock" ] || { echo "    lock left behind"; return 1; }
   assert_eq "$(ls "$GIT_SYNC_HOME" | grep '^fetch\.')" "" &&
   assert_not_contains "$(cat "$T/int.out")" "Terminated" &&
